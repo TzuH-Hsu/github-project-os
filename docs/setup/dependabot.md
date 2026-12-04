@@ -18,7 +18,7 @@
 
 A grouped pull request is automatic only when every dependency in it is. "Held" means: auto-merge is turned off if an earlier run enabled it, the policy comment on the pull request says why, and your hold labels are added. **The workflow never closes a pull request.** Auto-merge still waits for your ruleset — required checks, approvals, resolved threads — and is pinned to the head commit it approved.
 
-Every run starts by withdrawing what an earlier run granted: the policy's own approval is dismissed and the auto-merge it enabled is turned off, using `GITHUB_TOKEN`, before the App token or the metadata is even requested. A run that then fails — a malformed `.extra.json`, a failed token or metadata step, a cancelled job, deleted secrets — leaves the new head waiting for a human. This matters when your ruleset keeps approvals across pushes ("dismiss stale approvals" off): without it, an approval given to an old head would carry over to a new one. Auto-merge a human enabled is left alone.
+Every run starts by withdrawing what an earlier run granted: the policy's own approval is dismissed and the auto-merge it enabled is turned off, using `GITHUB_TOKEN`, before the App token or the metadata is even requested. A run that then fails — a malformed `.extra.json`, a failed token or metadata step, a cancelled job, deleted secrets — leaves the new head waiting for a human. This matters when your ruleset keeps approvals across pushes ("dismiss stale approvals" off): without it, an approval given to an old head would carry over to a new one. Auto-merge a human enabled is left alone. A push by anyone other than Dependabot — a maintainer's fix-up commit — also withdraws the policy's approval and is never approved by it; merge such a pull request yourself.
 
 Security fixes are recognised through `dependabot/fetch-metadata`'s alert lookup, which needs the App token. A security patch or minor follows the normal rules, so it merges as fast as your checks allow.
 
@@ -67,7 +67,11 @@ gh secret set DEPBOT_APP_PRIVATE_KEY --app dependabot -R <owner>/<repo> < path/t
 
 Keep the key in a password manager and delete the downloaded file. Rotate it yearly: generate a new key, update the secret, delete the old key on the App page.
 
-## 4. Repository values
+## 4. Allow auto-merge
+
+Settings → General → Pull Requests → **Allow auto-merge**. Without it every eligible update is approved and then fails at enabling auto-merge. The workflow does not change repository settings.
+
+## 5. Repository values
 
 `scripts/dependabot-policy.extra.json` holds what differs per repository. The template ships it empty. Every key is optional, and an unknown key or malformed rule stops the job — a typo must not silently match nothing.
 
@@ -89,7 +93,7 @@ Keep the key in a password manager and delete the downloaded file. Rotate it yea
 
 Declare these labels in `.github/labels.yml`: the API creates a missing label on first use, and `scripts/bootstrap.sh` prunes undeclared ones.
 
-## 5. Recommended `dependabot.yml` settings
+## 6. Recommended `dependabot.yml` settings
 
 The policy decides how an update merges, not when it is offered. Give upstream time to pull a bad release before the pull request exists:
 

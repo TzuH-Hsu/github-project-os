@@ -23,8 +23,9 @@ name: Dependabot
 # Setup: docs/setup/dependabot.md.
 #
 # Safety:
-# - `pull_request`, never `pull_request_target`; the job runs only for
-#   Dependabot's own push on its own pull request, not a human's fix-up commit.
+# - `pull_request`, never `pull_request_target`. Any push to a Dependabot PR
+#   withdraws the earlier approval; only Dependabot's own push is evaluated
+#   and can be approved, never a human's fix-up commit.
 # - The token is scoped to this repository and to the permissions below.
 # - Every run first withdraws the policy's earlier approval and the auto-merge
 #   it enabled, so a run that fails part-way never leaves a stale approval.
@@ -47,9 +48,11 @@ concurrency:
 
 jobs:
   policy:
-    if: >-
-      github.event.pull_request.user.login == 'dependabot[bot]' &&
-      github.actor == 'dependabot[bot]'
+    # Every push to a Dependabot PR runs the reset, including a maintainer's
+    # fix-up commit: that head was never evaluated, so the policy's earlier
+    # approval and auto-merge must go. Only Dependabot's own pushes go on to a
+    # new decision (the credentials step checks the actor).
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
     runs-on: ubuntu-slim
     timeout-minutes: 5
     permissions:
@@ -79,8 +82,12 @@ jobs:
         env:
           HAS_CLIENT_ID: ${{ secrets.DEPBOT_APP_CLIENT_ID != '' }}
           HAS_KEY: ${{ secrets.DEPBOT_APP_PRIVATE_KEY != '' }}
+          ACTOR: ${{ github.actor }}
         run: |
-          if [ "$HAS_CLIENT_ID" = true ] && [ "$HAS_KEY" = true ]; then
+          if [ "$ACTOR" != 'dependabot[bot]' ]; then
+            echo "::notice::Dependabot policy: a push by $ACTOR is not evaluated; the earlier policy approval, if any, was withdrawn above."
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          elif [ "$HAS_CLIENT_ID" = true ] && [ "$HAS_KEY" = true ]; then
             echo "present=true" >> "$GITHUB_OUTPUT"
           else
             echo "::notice::Dependabot policy skipped: the DEPBOT_APP_CLIENT_ID and DEPBOT_APP_PRIVATE_KEY Dependabot secrets are not both set (docs/setup/dependabot.md)."

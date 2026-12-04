@@ -137,7 +137,9 @@ function parseExtra(text) {
   for (const key of Object.keys(data)) {
     if (!['hold', 'holdLabels', 'issueLabels'].includes(key)) throw new Error(`${EXTRA_FILE}: unknown key ${key}`);
   }
-  const extra = { hold: data.hold || [], holdLabels: data.holdLabels || [], issueLabels: data.issueLabels || [] };
+  // Default only ABSENT keys: `"hold": false` is a mistake to report, not an empty list.
+  const pick = (k) => (Object.prototype.hasOwnProperty.call(data, k) ? data[k] : []);
+  const extra = { hold: pick('hold'), holdLabels: pick('holdLabels'), issueLabels: pick('issueLabels') };
   if (!isStringList(extra.holdLabels)) throw new Error(`${EXTRA_FILE}: holdLabels must be a list of label names`);
   if (!isStringList(extra.issueLabels)) throw new Error(`${EXTRA_FILE}: issueLabels must be a list of label names`);
   if (!Array.isArray(extra.hold)) throw new Error(`${EXTRA_FILE}: hold must be a list of rules`);

@@ -214,6 +214,7 @@ test('parseExtra rejects anything it does not understand', () => {
     '{"hold": [{}]}', '{"hold": [{"reason": "everything"}]}',
     '{"hold": [{"dependecy": "x"}]}', '{"hold": [{"dependency": ""}]}', '{"hold": [{"directory": 1}]}',
     '{"hold": [{"updateTypes": "minor"}]}', '{"hold": [{"updateTypes": ["semver-minor"]}]}',
+    '{"hold": false}', '{"hold": 0}', '{"hold": ""}', '{"hold": null}', '{"holdLabels": false}', '{"issueLabels": null}',
   ];
   for (const text of bad) assert.throws(() => P.parseExtra(text), undefined, text);
   assert.throws(() => P.parseExtra('{not json'), SyntaxError);
@@ -417,5 +418,7 @@ test('the workflow keeps its safety properties', () => {
   assert.match(wf, /ref: \$\{\{ github\.event\.repository\.default_branch \}\}/, 'checks out the default branch only');
   assert.match(wf, /alert-lookup: true/);
   assert.doesNotMatch(wf, /github\.event\.pull_request\.head/, 'no pull-request ref is checked out or used');
+  assert.doesNotMatch(wf.split('steps:')[0], /github\.actor/, 'the job (and its reset) runs for every push to a Dependabot PR');
+  assert.match(wf, /\[ "\$ACTOR" != 'dependabot\[bot\]' \]/, 'only Dependabot\'s own push is evaluated');
   assert.ok(wf.indexOf('reset({') > 0 && wf.indexOf('reset({') < wf.indexOf('create-github-app-token'), 'the reset step runs before the App token is minted');
 });
