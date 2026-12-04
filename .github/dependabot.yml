@@ -60,8 +60,10 @@ updates:
     #   - your-username
     groups:
       actions:
-        patterns:
-          - "*"
+        # Majors stay out: a new action major can need a newer runner (a new
+        # node runtime) and gets its own pull request, which the Dependabot
+        # policy holds for a human.
+        update-types: [minor, patch]
     open-pull-requests-limit: 5
     # Adopters: add npm, python, go, etc. as needed
     # - package-ecosystem: npm
