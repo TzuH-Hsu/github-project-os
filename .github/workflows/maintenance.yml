@@ -2,8 +2,14 @@ name: Maintenance
 
 # Weekly docs-drift detector: runs the full external link check (unlike CI's
 # --offline pass) so dead links surface here instead of silently rotting.
-# Failures show up in the Actions tab and email the maintainer per GitHub's
-# default scheduled-workflow-failure notifications.
+#
+# A red scheduled run only emails whoever last edited the cron line, so the
+# `report` job keeps one issue in step with it (issue #123): drift opens or
+# updates the issue "Weekly maintenance check found drift" with the checks'
+# output, and a green run closes it. The logic is scripts/tracking-issue.js
+# (ADR-0008), tested by `make check`. Only that job can write issues; the
+# job that runs the checks, and fetches from the internet, keeps a read-only
+# token. Runs on other branches (workflow_dispatch) report nothing.
 
 on:
   schedule:
@@ -19,6 +25,8 @@ concurrency:
 
 jobs:
   link-check:
+    outputs:
+      report: ${{ steps.report.outputs.report }}
     # Runner selection: the RUNNER_LABELS repo variable, a JSON ARRAY of labels.
     # Unset = ubuntu-latest. A malformed value stops this job reporting any
     # check at all -- see docs/setup/runners.md and ci.yml's header.
@@ -61,4 +69,51 @@ jobs:
           # than the shared unauthenticated 60/hr-per-IP pool. Read-only public
           # metadata; the job keeps its top-level `contents: read` permission.
           GH_TOKEN: ${{ github.token }}
-        run: make maintenance
+        run: |
+          set -o pipefail
+          make maintenance 2>&1 | tee "$RUNNER_TEMP/maintenance.log"
+
+      # Hands the output to the report job. Runs even when a step above
+      # failed; a missing log (the job stopped before the checks) is an empty
+      # report. Capped well under the 1 MB job-output limit; the issue body is
+      # cut again to fit. The heredoc delimiter is random, so no line of the
+      # output can end the value early.
+      - name: Keep the report
+        id: report
+        if: always()
+        run: |
+          delimiter="report_$(openssl rand -hex 16)"
+          {
+            echo "report<<$delimiter"
+            head -c 200000 "$RUNNER_TEMP/maintenance.log" 2>/dev/null || true
+            echo
+            echo "$delimiter"
+          } >> "$GITHUB_OUTPUT"
+
+  report:
+    needs: link-check
+    if: always() && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ${{ fromJSON(vars.RUNNER_LABELS || '["ubuntu-latest"]') }}
+    timeout-minutes: 5
+    permissions:
+      contents: read # checkout of the handler
+      issues: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      # Inputs go through env, never into the script text: the report quotes
+      # URLs and versions from the internet.
+      - name: Open, update or close the tracking issue
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          TRACKING_TITLE: Weekly maintenance check found drift
+          TRACKING_OUTCOME: ${{ needs.link-check.result }}
+          TRACKING_REPORT: ${{ needs.link-check.outputs.report }}
+        with:
+          script: |
+            const { run } = require(`${process.env.GITHUB_WORKSPACE}/scripts/tracking-issue.js`);
+            await run({ github, context, core });
