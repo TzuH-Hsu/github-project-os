@@ -36,7 +36,7 @@
 // The Conventional Commit types AGENTS.md lists (its "Branch" step is the one
 // home for this list; pr-lint.test.js asserts the two are equal). The branch
 // type mirrors them.
-const TYPES = ['feat', 'fix', 'docs', 'chore', 'refactor', 'ci', 'test', 'perf'];
+const TYPES = ['feat', 'fix', 'docs', 'chore', 'refactor', 'ci', 'test', 'perf', 'deps'];
 const BRANCH_RE = new RegExp(`^(${TYPES.join('|')})/(\\d+)-[a-z0-9][a-z0-9._-]*$`);
 // Exempt when the PR was opened by one of these accounts (Dependabot;
 // release-please run with the default GITHUB_TOKEN), or carries the label

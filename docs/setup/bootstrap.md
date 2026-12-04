@@ -368,7 +368,7 @@ version is below 1.0.0.) The script checks the key is present and warns if not.
 The script does not run `git commit`. Review `git status` and commit
 yourself: `git commit -m "chore: bootstrap repository"`.
 
-**Note on first release:** The `chore: bootstrap repository` commit does not trigger a release PR. release-please only reacts to releasable Conventional Commit types (`feat`, `fix`, or commits with `!` / `BREAKING CHANGE`); the first `feat:` or `fix:` commit after bootstrap triggers the v0.1.0 release PR. To cut a release immediately, add a `Release-As: 0.1.0` footer to the commit message or manually trigger release-please.
+**Note on first release:** The `chore: bootstrap repository` commit does not trigger a release PR. release-please only reacts to releasable Conventional Commit types (`feat`, `fix`, `perf`, `deps`, or commits with `!` / `BREAKING CHANGE`); the first such commit after bootstrap triggers the v0.1.0 release PR. To cut a release immediately, add a `Release-As: 0.1.0` footer to the commit message or manually trigger release-please.
 
 ## Troubleshooting
 
