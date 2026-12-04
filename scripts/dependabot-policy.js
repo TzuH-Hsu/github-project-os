@@ -56,6 +56,8 @@ const SECURITY_MARKERS = [/^dependabot\/[^/]+\/security\//, /This update include
 
 const MARKER = '<!-- dependabot-policy -->';
 const EXTRA_FILE = path.join('scripts', 'dependabot-policy.extra.json');
+// Days an auto-merge may wait before scripts/dependabot-stuck.js reports it.
+const DEFAULT_STUCK_AFTER_DAYS = 3;
 const RULE_KEYS = ['ecosystem', 'directory', 'dependency', 'updateTypes', 'reason'];
 
 const hold = (reason) => ({ action: 'hold', reason, majors: [] });
@@ -139,11 +141,14 @@ function parseExtra(text) {
   const data = JSON.parse(text);
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error(`${EXTRA_FILE}: expected an object`);
   for (const key of Object.keys(data)) {
-    if (!['hold', 'holdLabels', 'issueLabels'].includes(key)) throw new Error(`${EXTRA_FILE}: unknown key ${key}`);
+    if (!['hold', 'holdLabels', 'issueLabels', 'stuckAfterDays'].includes(key)) throw new Error(`${EXTRA_FILE}: unknown key ${key}`);
   }
   // Default only ABSENT keys: `"hold": false` is a mistake to report, not an empty list.
   const pick = (k) => (Object.prototype.hasOwnProperty.call(data, k) ? data[k] : []);
   const extra = { hold: pick('hold'), holdLabels: pick('holdLabels'), issueLabels: pick('issueLabels') };
+  // Read by scripts/dependabot-stuck.js, not by the policy (issue #125).
+  extra.stuckAfterDays = Object.prototype.hasOwnProperty.call(data, 'stuckAfterDays') ? data.stuckAfterDays : DEFAULT_STUCK_AFTER_DAYS;
+  if (!Number.isInteger(extra.stuckAfterDays) || extra.stuckAfterDays < 1) throw new Error(`${EXTRA_FILE}: stuckAfterDays must be a whole number of days, 1 or more`);
   if (!isStringList(extra.holdLabels)) throw new Error(`${EXTRA_FILE}: holdLabels must be a list of label names`);
   if (!isStringList(extra.issueLabels)) throw new Error(`${EXTRA_FILE}: issueLabels must be a list of label names`);
   if (!Array.isArray(extra.hold)) throw new Error(`${EXTRA_FILE}: hold must be a list of rules`);

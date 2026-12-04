@@ -87,13 +87,15 @@ Settings → General → Pull Requests → **Allow auto-merge** (`scripts/bootst
     { "dependency": "@types/*" }
   ],
   "holdLabels": ["needs-decision"],
-  "issueLabels": ["type:chore"]
+  "issueLabels": ["type:chore"],
+  "stuckAfterDays": 3
 }
 ```
 
 - `hold`: a rule matches when every key it sets matches. `ecosystem` and `directory` are Dependabot's values (`npm_and_yarn`, `pip`, `docker`, `github_actions`, …; `/web`); `dependency` is an exact name, or a prefix when it ends in `*`; `updateTypes` lists `patch`, `minor`, `major`. A rule must set at least one of those four.
 - `holdLabels`: added to a held pull request and removed when a later run approves it.
 - `issueLabels`: put on new tracking issues.
+- `stuckAfterDays`: how many days an auto-merge may wait before `.github/workflows/dependabot-stuck.yml` lists the pull request in its daily issue "Dependabot pull requests are stuck in auto-merge" (default 3). That issue says why each one waits (behind, a missing review or check, a failing check, a conflict) and closes itself when none are left.
 
 Declare these labels in `.github/labels.yml`: the API creates a missing label on first use, and `scripts/bootstrap.sh` prunes undeclared ones.
 
