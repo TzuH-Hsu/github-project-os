@@ -222,7 +222,7 @@ test('parseExtra rejects anything it does not understand', () => {
 
 // --- run() against a recording GitHub stub ---------------------------------
 
-function stubGitHub({ comments = [], issues = [], reviews = [], live = {} } = {}) {
+function stubGitHub({ comments = [], issues = [], reviews = [], live = {}, graphqlError = null } = {}) {
   const calls = [];
   const rec = (name, ret = {}) => async (args) => { calls.push([name, args]); return typeof ret === 'function' ? ret(args) : ret; };
   const listComments = rec('listComments');
@@ -231,13 +231,19 @@ function stubGitHub({ comments = [], issues = [], reviews = [], live = {} } = {}
   const github = {
     calls,
     paginate: async (fn, args) => { await fn(args); if (fn === listComments) return comments; if (fn === listForRepo) return issues; if (fn === listReviews) return reviews; return []; },
-    graphql: async (query, vars) => { calls.push([/enable/.test(query) ? 'enableAutoMerge' : 'disableAutoMerge', vars]); return {}; },
+    graphql: async (query, vars) => {
+      const name = /enable/.test(query) ? 'enableAutoMerge' : 'disableAutoMerge';
+      calls.push([name, vars]);
+      if (name === 'enableAutoMerge' && graphqlError) throw new Error(graphqlError);
+      return {};
+    },
     rest: {
       pulls: {
         get: rec('getPull', (args) => ({ data: { ...LIVE_PR, number: args.pull_number, ...live } })),
         listReviews,
         dismissReview: rec('dismissReview'),
         createReview: rec('createReview'),
+        merge: rec('merge'),
       },
       issues: {
         listComments, listForRepo,
@@ -419,6 +425,63 @@ test('the workflow keeps its safety properties', () => {
   assert.match(wf, /alert-lookup: true/);
   assert.doesNotMatch(wf, /github\.event\.pull_request\.head/, 'no pull-request ref is checked out or used');
   assert.doesNotMatch(wf.split('steps:')[0], /github\.actor/, 'the job (and its reset) runs for every push to a Dependabot PR');
-  assert.match(wf, /\[ "\$ACTOR" != 'dependabot\[bot\]' \]/, 'only Dependabot\'s own push is evaluated');
+  assert.ok(wf.indexOf('gate({') > wf.indexOf('reset({') && wf.indexOf('gate({') < wf.indexOf('create-github-app-token'), 'gate() decides before the App token is minted');
+  assert.doesNotMatch(wf, /\$ACTOR|github\.actor/, 'the actor decision lives in the tested script, not workflow shell');
   assert.ok(wf.indexOf('reset({') > 0 && wf.indexOf('reset({') < wf.indexOf('create-github-app-token'), 'the reset step runs before the App token is minted');
+});
+
+const gateRun = (actor, hasClientId = 'true', hasKey = 'true', author = 'dependabot[bot]') => {
+  const out = {}; const notices = [];
+  const core = { setOutput: (k, v) => { out[k] = v; }, notice: (m) => notices.push(m) };
+  const context = { actor, payload: { pull_request: { user: { login: author } } } };
+  const r = P.gate({ context, core, hasClientId, hasKey });
+  return { r, out, notices };
+};
+
+test('gate: only Dependabot\'s own push with both credentials reaches the token', () => {
+  const { r, out, notices } = gateRun('dependabot[bot]');
+  assert.equal(r, true);
+  assert.equal(out.present, 'true');
+  assert.deepEqual(notices, []);
+});
+
+test('gate: a maintainer\'s push to a Dependabot PR is not evaluated, even with credentials', () => {
+  const { r, out, notices } = gateRun('alice');
+  assert.equal(r, false);
+  assert.equal(out.present, 'false');
+  assert.match(notices[0], /push by alice is not evaluated/);
+});
+
+test('gate: a missing credential skips evaluation', () => {
+  for (const [id, key] of [['false', 'true'], ['true', 'false'], ['', ''], ['false', 'false']]) {
+    const { r, out, notices } = gateRun('dependabot[bot]', id, key);
+    assert.equal(r, false);
+    assert.equal(out.present, 'false');
+    assert.match(notices[0], /secrets are not both set/);
+  }
+});
+
+test('gate: a pull request not authored by Dependabot is never evaluated', () => {
+  const { r, out } = gateRun('dependabot[bot]', 'true', 'true', 'mallory');
+  assert.equal(r, false);
+  assert.equal(out.present, 'false');
+});
+
+test('run: an already-mergeable pull request is merged now, pinned to the approved head', async () => {
+  const github = stubGitHub({ graphqlError: 'Pull request Pull request is in clean status' });
+  const { root, context, core } = setup();
+  const d = await P.run({ github, context, core, updates: [dep()], repoRoot: root });
+  assert.equal(d.action, 'auto');
+  assert.deepEqual(after(github), ['createReview', 'enableAutoMerge', 'merge', 'listComments', 'createComment']);
+  const merge = github.calls.find((c) => c[0] === 'merge')[1];
+  assert.equal(merge.sha, 'headsha');
+  assert.equal(merge.merge_method, 'squash');
+  assert.match(github.calls.at(-1)[1].body, /Merged: .*already met/);
+});
+
+test('run: any other auto-merge failure is not turned into a merge', async () => {
+  const github = stubGitHub({ graphqlError: 'Auto merge is not allowed for this repository' });
+  const { root, context, core } = setup();
+  await assert.rejects(P.run({ github, context, core, updates: [dep()], repoRoot: root }), /not allowed/);
+  assert.ok(!names(github).includes('merge'));
 });

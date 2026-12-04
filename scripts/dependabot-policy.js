@@ -212,6 +212,42 @@ async function enableAutoMerge(github, pr) {
   );
 }
 
+// GitHub refuses auto-merge on a pull request whose requirements are already
+// met ("clean status") — the checks finished before this run approved it, or
+// the job was rerun. Merge it now instead, pinned to the approved head (a
+// newer head makes the merge fail rather than land unevaluated code), as
+// `gh pr merge --auto` does. Returns 'auto-merge' or 'merged'.
+async function mergeWhenReady(github, repo, pr) {
+  try {
+    await enableAutoMerge(github, pr);
+    return 'auto-merge';
+  } catch (err) {
+    if (!/clean status/i.test(String(err && err.message))) throw err;
+    await github.rest.pulls.merge({ ...repo, pull_number: pr.number, sha: pr.head.sha, merge_method: 'squash' });
+    return 'merged';
+  }
+}
+
+// Decides whether this run may mint the App token and evaluate the update:
+// only Dependabot's own push to its own pull request, and only when both
+// credentials exist. A human's fix-up commit was never evaluated, so it gets
+// the reset and nothing else. Sets the step output `present`.
+function gate({ context, core, hasClientId, hasKey }) {
+  const actor = context.actor;
+  let present = false;
+  if (!isDependabotPr(context.payload.pull_request)) {
+    core.notice('Dependabot policy: not a Dependabot pull request; nothing to evaluate.');
+  } else if (actor !== 'dependabot[bot]') {
+    core.notice(`Dependabot policy: a push by ${actor} is not evaluated; the earlier policy approval, if any, was withdrawn.`);
+  } else if (hasClientId !== 'true' || hasKey !== 'true') {
+    core.notice('Dependabot policy skipped: the DEPBOT_APP_CLIENT_ID and DEPBOT_APP_PRIVATE_KEY Dependabot secrets are not both set (docs/setup/dependabot.md).');
+  } else {
+    present = true;
+  }
+  core.setOutput('present', String(present));
+  return present;
+}
+
 // Withdraws what an earlier run granted, BEFORE anything new is decided: the
 // policy's own approvals are dismissed and auto-merge that the same account
 // enabled is turned off. A run that then fails — a bad extra file, a failed
@@ -277,11 +313,14 @@ async function run({ github, context, core, updates, appLogin, repoRoot = proces
 
   if (decision.action === 'auto') {
     await github.rest.pulls.createReview({ ...repo, pull_number: pr.number, commit_id: pr.head.sha, event: 'APPROVE', body: `${APPROVAL_PREFIX} ${decision.reason}.\n\n${policy}` });
-    await enableAutoMerge(github, pr);
+    const how = await mergeWhenReady(github, repo, pr);
     for (const name of extra.holdLabels) {
       if ((pr.labels || []).some((l) => l.name === name)) await github.rest.issues.removeLabel({ ...repo, issue_number: pr.number, name });
     }
-    await upsertComment(github, repo, pr.number, `Auto-merge enabled: ${decision.reason}. The merge still waits for the required checks and reviews.\n\n${policy}`);
+    const done = how === 'merged'
+      ? `Merged: ${decision.reason}. Every merge requirement was already met.`
+      : `Auto-merge enabled: ${decision.reason}. The merge still waits for the required checks and reviews.`;
+    await upsertComment(github, repo, pr.number, `${done}\n\n${policy}`);
     return decision;
   }
 
@@ -297,4 +336,4 @@ async function run({ github, context, core, updates, appLogin, repoRoot = proces
   return decision;
 }
 
-module.exports = { run, reset, isDependabotPr, decide, holdReason, parseExtra, readExtra, majorOf, ruleMatches, securityMarker, trackingTitle, MARKER, APPROVAL_PREFIX, PATCH, MINOR, MAJOR, FIRST_PARTY_ACTION_OWNERS };
+module.exports = { run, reset, gate, mergeWhenReady, isDependabotPr, decide, holdReason, parseExtra, readExtra, majorOf, ruleMatches, securityMarker, trackingTitle, MARKER, APPROVAL_PREFIX, PATCH, MINOR, MAJOR, FIRST_PARTY_ACTION_OWNERS };
