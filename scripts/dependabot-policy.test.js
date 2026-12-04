@@ -221,17 +221,23 @@ test('parseExtra rejects anything it does not understand', () => {
 
 // --- run() against a recording GitHub stub ---------------------------------
 
-function stubGitHub({ comments = [], issues = [] } = {}) {
+function stubGitHub({ comments = [], issues = [], reviews = [], live = {} } = {}) {
   const calls = [];
   const rec = (name, ret = {}) => async (args) => { calls.push([name, args]); return typeof ret === 'function' ? ret(args) : ret; };
   const listComments = rec('listComments');
   const listForRepo = rec('listForRepo');
+  const listReviews = rec('listReviews');
   const github = {
     calls,
-    paginate: async (fn, args) => { await fn(args); if (fn === listComments) return comments; if (fn === listForRepo) return issues; return []; },
+    paginate: async (fn, args) => { await fn(args); if (fn === listComments) return comments; if (fn === listForRepo) return issues; if (fn === listReviews) return reviews; return []; },
     graphql: async (query, vars) => { calls.push([/enable/.test(query) ? 'enableAutoMerge' : 'disableAutoMerge', vars]); return {}; },
     rest: {
-      pulls: { createReview: rec('createReview') },
+      pulls: {
+        get: rec('getPull', (args) => ({ data: { ...LIVE_PR, number: args.pull_number, ...live } })),
+        listReviews,
+        dismissReview: rec('dismissReview'),
+        createReview: rec('createReview'),
+      },
       issues: {
         listComments, listForRepo,
         createComment: rec('createComment'),
@@ -244,6 +250,8 @@ function stubGitHub({ comments = [], issues = [] } = {}) {
   };
   return github;
 }
+
+const LIVE_PR = { node_id: 'PR_node', user: { login: 'dependabot[bot]' }, head: { sha: 'headsha', ref: 'dependabot/pip/requests-2.32.0' }, body: '', labels: [], auto_merge: null };
 
 function setup(extra = NONE, prOver = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'depbot-'));
@@ -258,26 +266,30 @@ function setup(extra = NONE, prOver = {}) {
   return { root, context, core };
 }
 
+const RESET = ['getPull', 'listReviews'];
 const names = (github) => github.calls.map((c) => c[0]);
+const after = (github) => names(github).slice(RESET.length);
 
 test('run: auto approves at the head commit, enables squash auto-merge pinned to it, and comments once', async () => {
   const github = stubGitHub();
   const { root, context, core } = setup();
   const d = await P.run({ github, context, core, updates: [dep()], repoRoot: root });
   assert.equal(d.action, 'auto');
-  assert.deepEqual(names(github), ['createReview', 'enableAutoMerge', 'listComments', 'createComment']);
-  const review = github.calls[0][1];
+  assert.deepEqual(names(github), [...RESET, 'createReview', 'enableAutoMerge', 'listComments', 'createComment']);
+  const review = github.calls[2][1];
   assert.equal(review.event, 'APPROVE');
   assert.equal(review.commit_id, 'headsha');
   assert.match(review.body, /minor update within policy/);
   assert.match(review.body, /https:\/\/github\.com\/o\/r\/actions\/runs\/9/);
-  assert.deepEqual(github.calls[1][1], { id: 'PR_node', oid: 'headsha' });
-  assert.ok(github.calls[3][1].body.startsWith(P.MARKER));
+  assert.match(review.body, new RegExp(`^${P.APPROVAL_PREFIX}`));
+  assert.deepEqual(github.calls[3][1], { id: 'PR_node', oid: 'headsha' });
+  assert.ok(github.calls[5][1].body.startsWith(P.MARKER));
 });
 
 test('run: auto removes hold labels a previous run added', async () => {
   const github = stubGitHub();
-  const { root, context, core } = setup({ holdLabels: ['needs-decision'] }, { labels: [{ name: 'needs-decision' }] });
+  github.rest.pulls.get = async (args) => ({ data: { ...LIVE_PR, number: args.pull_number, labels: [{ name: 'needs-decision' }] } });
+  const { root, context, core } = setup({ holdLabels: ['needs-decision'] });
   await P.run({ github, context, core, updates: [dep()], repoRoot: root });
   assert.deepEqual(github.calls.find((c) => c[0] === 'removeLabel')[1].name, 'needs-decision');
 });
@@ -287,24 +299,53 @@ test('run: hold never approves, never merges, never closes; it labels and edits 
   const { root, context, core } = setup({ holdLabels: ['needs-decision'] });
   const d = await P.run({ github, context, core, updates: [dep({ prevVersion: '0.1.0', newVersion: '0.2.0' })], repoRoot: root });
   assert.equal(d.action, 'hold');
-  assert.deepEqual(names(github), ['addLabels', 'listComments', 'updateComment']);
-  assert.deepEqual(github.calls[0][1].labels, ['needs-decision']);
-  assert.equal(github.calls[2][1].comment_id, 5);
-  assert.match(github.calls[2][1].body, /Held for a human: requests: minor update below 1\.0/);
+  assert.deepEqual(after(github), ['addLabels', 'listComments', 'updateComment']);
+  assert.deepEqual(github.calls[2][1].labels, ['needs-decision']);
+  assert.equal(github.calls[4][1].comment_id, 5);
+  assert.match(github.calls[4][1].body, /Held for a human: requests: minor update below 1\.0/);
 });
 
-test('run: a hold turns off auto-merge an earlier run enabled', async () => {
-  const github = stubGitHub();
-  const { root, context, core } = setup(NONE, { auto_merge: { merge_method: 'squash' } });
+const BOT = { login: 'policy-app[bot]', type: 'Bot' };
+const mineApproval = { id: 3, state: 'APPROVED', user: BOT, body: `${P.APPROVAL_PREFIX} patch update within policy.` };
+
+test('reset: withdraws only the policy\'s own approvals, and auto-merge only when the same account enabled it', async () => {
+  const reviews = [mineApproval, { id: 4, state: 'APPROVED', user: { login: 'alice', type: 'User' }, body: 'lgtm' }, { id: 6, state: 'APPROVED', user: { login: 'other[bot]', type: 'Bot' }, body: 'ok' }];
+  const github = stubGitHub({ reviews, live: { auto_merge: { enabled_by: BOT } } });
+  const { context, core } = setup();
+  const pr = await P.reset({ github, context, core });
+  assert.deepEqual(names(github), ['getPull', 'listReviews', 'dismissReview', 'disableAutoMerge']);
+  assert.equal(github.calls[2][1].review_id, 3);
+  assert.equal(pr.auto_merge, null);
+});
+
+test('reset: leaves auto-merge a human enabled', async () => {
+  const github = stubGitHub({ reviews: [mineApproval], live: { auto_merge: { enabled_by: { login: 'alice' } } } });
+  const { context, core } = setup();
+  await P.reset({ github, context, core });
+  assert.deepEqual(names(github), ['getPull', 'listReviews', 'dismissReview']);
+});
+
+test('reset: nothing of ours, nothing touched', async () => {
+  const github = stubGitHub({ live: { auto_merge: { enabled_by: BOT } } });
+  const { context, core } = setup();
+  await P.reset({ github, context, core });
+  assert.deepEqual(names(github), RESET);
+});
+
+test('run: a hold after an earlier approval withdraws it and the auto-merge, and does not approve again', async () => {
+  const github = stubGitHub({ reviews: [mineApproval], live: { auto_merge: { enabled_by: BOT } } });
+  const { root, context, core } = setup();
   await P.run({ github, context, core, updates: [dep({ maintainerChanges: true })], repoRoot: root });
-  assert.equal(names(github)[0], 'disableAutoMerge');
+  assert.deepEqual(names(github).slice(0, 4), ['getPull', 'listReviews', 'dismissReview', 'disableAutoMerge']);
+  assert.ok(!names(github).includes('createReview'));
+  assert.ok(!names(github).includes('enableAutoMerge'));
 });
 
 test('run: a hold with no hold labels only comments', async () => {
   const github = stubGitHub();
   const { root, context, core } = setup();
   await P.run({ github, context, core, updates: [], repoRoot: root });
-  assert.deepEqual(names(github), ['listComments', 'createComment']);
+  assert.deepEqual(after(github), ['listComments', 'createComment']);
 });
 
 test('run: a production major opens a tracking issue with the adopter labels and links it', async () => {
@@ -335,11 +376,11 @@ test('run: not a Dependabot pull request does nothing', async () => {
   assert.deepEqual(github.calls, []);
 });
 
-test('run: an invalid extra file throws before touching GitHub', async () => {
-  const github = stubGitHub();
+test('run: an invalid extra file throws after withdrawing, so nothing stale can merge', async () => {
+  const github = stubGitHub({ reviews: [mineApproval], live: { auto_merge: { enabled_by: BOT } } });
   const { root, context, core } = setup({ hold: [{ reason: 'everything' }] });
   await assert.rejects(P.run({ github, context, core, updates: [dep()], repoRoot: root }), /matches every update/);
-  assert.deepEqual(github.calls, []);
+  assert.deepEqual(names(github), ['getPull', 'listReviews', 'dismissReview', 'disableAutoMerge'], 'withdrawn before the failure');
 });
 
 // --- the workflow keeps its safety properties -----------------------------
@@ -355,4 +396,5 @@ test('the workflow keeps its safety properties', () => {
   assert.match(wf, /ref: \$\{\{ github\.event\.repository\.default_branch \}\}/, 'checks out the default branch only');
   assert.match(wf, /alert-lookup: true/);
   assert.doesNotMatch(wf, /github\.event\.pull_request\.head/, 'no pull-request ref is checked out or used');
+  assert.ok(wf.indexOf('reset({') > 0 && wf.indexOf('reset({') < wf.indexOf('create-github-app-token'), 'the reset step runs before the App token is minted');
 });

@@ -1,6 +1,6 @@
 # Dependabot policy: App-approved auto-merge
 
-`.github/workflows/dependabot.yml` runs on every Dependabot pull request and applies the policy in `scripts/dependabot-policy.js`. It is opt-in: until the two Dependabot secrets below exist, it logs a notice and does nothing.
+`.github/workflows/dependabot.yml` runs on every Dependabot pull request and applies the policy in `scripts/dependabot-policy.js`. It is opt-in: until the two Dependabot secrets below exist, it approves nothing; it only withdraws approvals an earlier run gave (see below).
 
 ## What it does
 
@@ -17,6 +17,8 @@
 | matches a hold rule in `scripts/dependabot-policy.extra.json` | held |
 
 A grouped pull request is automatic only when every dependency in it is. "Held" means: auto-merge is turned off if an earlier run enabled it, the policy comment on the pull request says why, and your hold labels are added. **The workflow never closes a pull request.** Auto-merge still waits for your ruleset — required checks, approvals, resolved threads — and is pinned to the head commit it approved.
+
+Every run starts by withdrawing what an earlier run granted: the policy's own approval is dismissed and the auto-merge it enabled is turned off, using `GITHUB_TOKEN`, before the App token or the metadata is even requested. A run that then fails — a malformed `.extra.json`, a failed token or metadata step, a cancelled job, deleted secrets — leaves the new head waiting for a human. This matters when your ruleset keeps approvals across pushes ("dismiss stale approvals" off): without it, an approval given to an old head would carry over to a new one. Auto-merge a human enabled is left alone.
 
 Security fixes are recognised through `dependabot/fetch-metadata`'s alert lookup, which needs the App token. A security patch or minor follows the normal rules, so it merges as fast as your checks allow.
 
@@ -100,4 +102,4 @@ Security updates ignore `cooldown`. A cooldown covers the dependency being updat
 
 ## Turning it off
 
-Delete either secret — the workflow becomes a no-op on the next pull request. To remove it entirely, delete the workflow, the three `scripts/dependabot-policy.*` files, and the App's installation on that repository.
+Delete either secret — from the next push on, the workflow approves nothing and withdraws the approval and auto-merge it gave before. To remove it entirely, delete the workflow, the three `scripts/dependabot-policy.*` files, and the App's installation on that repository.

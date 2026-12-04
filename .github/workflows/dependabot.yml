@@ -19,12 +19,15 @@ name: Dependabot
 # advisories with an App token. The App's client ID and private key are
 # DEPENDABOT secrets (Settings -> Secrets and variables -> Dependabot):
 # workflows Dependabot triggers can read only those, and nothing else can.
-# Without them this workflow does nothing. Setup: docs/setup/dependabot.md.
+# Without them this workflow only withdraws approvals an earlier run gave.
+# Setup: docs/setup/dependabot.md.
 #
 # Safety:
 # - `pull_request`, never `pull_request_target`; the job runs only for
 #   Dependabot's own push on its own pull request, not a human's fix-up commit.
 # - The token is scoped to this repository and to the permissions below.
+# - Every run first withdraws the policy's earlier approval and the auto-merge
+#   it enabled, so a run that fails part-way never leaves a stale approval.
 # - Only the default branch is checked out, and only to load the policy.
 #   Nothing from the pull request is checked out, installed or run, so the
 #   updated dependency's code never shares a job with the token.
@@ -50,8 +53,27 @@ jobs:
     runs-on: ubuntu-slim
     timeout-minutes: 5
     permissions:
-      contents: read # checkout of the default branch; everything else uses the App token
+      contents: read # checkout of the default branch
+      pull-requests: write # the reset step: withdraw an earlier policy approval and auto-merge
     steps:
+      - name: Check out the default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          fetch-depth: 1
+
+      # First, with GITHUB_TOKEN and before anything that can fail: withdraw
+      # what an earlier run granted. If a later step fails, or the App
+      # credentials are gone, the new head waits for a human instead of
+      # merging on an approval given to an older one.
+      - name: Withdraw an earlier policy approval
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const { reset } = require(`${process.env.GITHUB_WORKSPACE}/scripts/dependabot-policy.js`);
+            await reset({ github, context, core });
+
       - name: Check for the App credentials
         id: app
         env:
@@ -86,14 +108,6 @@ jobs:
         with:
           github-token: ${{ steps.token.outputs.token }}
           alert-lookup: true
-
-      - name: Check out the default branch
-        if: steps.app.outputs.present == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.repository.default_branch }}
-          persist-credentials: false
-          fetch-depth: 1
 
       - name: Apply the update policy
         if: steps.app.outputs.present == 'true'

@@ -25,6 +25,8 @@
 //
 // `auto` approves the pull request as the App and enables squash auto-merge
 // pinned to the head commit; the ruleset still decides when it merges.
+// Every run first withdraws what an earlier run granted (reset()), so a run
+// that fails part-way leaves the pull request held, not merging.
 // `hold` and `issue` never close the pull request: they comment with the
 // reason and add the adopter's hold labels. Pull-request content (title,
 // body, branch) is only ever read as data here.
@@ -197,29 +199,56 @@ async function trackMajor(github, repo, pr, u, labels) {
   return created.data.number;
 }
 
-async function setAutoMerge(github, pr, enable) {
-  if (enable) {
-    await github.graphql(
-      `mutation($id: ID!, $oid: GitObjectID!) {
-        enablePullRequestAutoMerge(input: { pullRequestId: $id, mergeMethod: SQUASH, expectedHeadOid: $oid }) { clientMutationId }
-      }`,
-      { id: pr.node_id, oid: pr.head.sha },
-    );
-  } else if (pr.auto_merge) {
+const APPROVAL_PREFIX = 'Approved by the Dependabot policy:';
+
+async function enableAutoMerge(github, pr) {
+  await github.graphql(
+    `mutation($id: ID!, $oid: GitObjectID!) {
+      enablePullRequestAutoMerge(input: { pullRequestId: $id, mergeMethod: SQUASH, expectedHeadOid: $oid }) { clientMutationId }
+    }`,
+    { id: pr.node_id, oid: pr.head.sha },
+  );
+}
+
+// Withdraws what an earlier run granted, BEFORE anything new is decided: the
+// policy's own approvals are dismissed and auto-merge that the same account
+// enabled is turned off. A run that then fails — a bad extra file, a failed
+// token or metadata step, a cancelled job, credentials removed — leaves the
+// pull request waiting for a human, never merging a new head on an approval
+// given to an old one (rulesets often keep approvals across pushes). The
+// workflow calls this with GITHUB_TOKEN before minting the App token; run()
+// calls it again. Auto-merge a human enabled is left alone. Returns the live
+// pull request, read from the API rather than the event payload.
+async function reset({ github, context, core }) {
+  const repo = context.repo;
+  const number = context.payload.pull_request.number;
+  const pr = (await github.rest.pulls.get({ ...repo, pull_number: number })).data;
+  const reviews = await github.paginate(github.rest.pulls.listReviews, { ...repo, pull_number: number, per_page: 100 });
+  const mine = reviews.filter((r) => r.state === 'APPROVED' && r.user && r.user.type === 'Bot' && String(r.body || '').startsWith(APPROVAL_PREFIX));
+  for (const r of mine) {
+    await github.rest.pulls.dismissReview({ ...repo, pull_number: number, review_id: r.id, message: 'Withdrawn: the Dependabot policy re-evaluates every push.', event: 'DISMISS' });
+  }
+  const by = pr.auto_merge && pr.auto_merge.enabled_by && pr.auto_merge.enabled_by.login;
+  if (by && mine.some((r) => r.user.login === by)) {
     await github.graphql(
       `mutation($id: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $id }) { clientMutationId } }`,
       { id: pr.node_id },
     );
+    pr.auto_merge = null;
   }
+  if (mine.length > 0) core.info(`Withdrew ${mine.length} earlier policy approval(s)${by && pr.auto_merge === null ? ' and auto-merge' : ''}.`);
+  return pr;
 }
 
+const isDependabotPr = (pr) => Boolean(pr && pr.user && pr.user.login === 'dependabot[bot]');
+
 async function run({ github, context, core, updates, repoRoot = process.env.GITHUB_WORKSPACE }) {
-  const pr = context.payload.pull_request;
-  if (!pr || !pr.user || pr.user.login !== 'dependabot[bot]') {
+  if (!isDependabotPr(context.payload.pull_request)) {
     core.notice('Not a Dependabot pull request; nothing to do.');
     return { action: 'skip' };
   }
   const repo = context.repo;
+  const pr = await reset({ github, context, core });
   const extra = readExtra(repoRoot);
   const decision = decide(updates, extra, { securityMarker: securityMarker(pr) });
   const runUrl = `${context.serverUrl}/${repo.owner}/${repo.repo}/actions/runs/${context.runId}`;
@@ -230,8 +259,8 @@ async function run({ github, context, core, updates, repoRoot = process.env.GITH
   core.info(`Decision: ${decision.action} — ${decision.reason}`);
 
   if (decision.action === 'auto') {
-    await github.rest.pulls.createReview({ ...repo, pull_number: pr.number, commit_id: pr.head.sha, event: 'APPROVE', body: `Approved by the Dependabot policy: ${decision.reason}.\n\n${policy}` });
-    await setAutoMerge(github, pr, true);
+    await github.rest.pulls.createReview({ ...repo, pull_number: pr.number, commit_id: pr.head.sha, event: 'APPROVE', body: `${APPROVAL_PREFIX} ${decision.reason}.\n\n${policy}` });
+    await enableAutoMerge(github, pr);
     for (const name of extra.holdLabels) {
       if ((pr.labels || []).some((l) => l.name === name)) await github.rest.issues.removeLabel({ ...repo, issue_number: pr.number, name });
     }
@@ -239,8 +268,7 @@ async function run({ github, context, core, updates, repoRoot = process.env.GITH
     return decision;
   }
 
-  // hold or issue: never merge, never close
-  await setAutoMerge(github, pr, false);
+  // hold or issue: reset() already withdrew any approval and auto-merge; never close
   let text = `Held for a human: ${decision.reason}.`;
   if (decision.action === 'issue') {
     const numbers = [];
@@ -252,4 +280,4 @@ async function run({ github, context, core, updates, repoRoot = process.env.GITH
   return decision;
 }
 
-module.exports = { run, decide, holdReason, parseExtra, readExtra, majorOf, ruleMatches, securityMarker, trackingTitle, MARKER, PATCH, MINOR, MAJOR, FIRST_PARTY_ACTION_OWNERS };
+module.exports = { run, reset, isDependabotPr, decide, holdReason, parseExtra, readExtra, majorOf, ruleMatches, securityMarker, trackingTitle, MARKER, APPROVAL_PREFIX, PATCH, MINOR, MAJOR, FIRST_PARTY_ACTION_OWNERS };
