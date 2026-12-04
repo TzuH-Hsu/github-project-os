@@ -69,7 +69,7 @@ Keep the key in a password manager and delete the downloaded file. Rotate it yea
 
 ## 4. Allow auto-merge
 
-Settings → General → Pull Requests → **Allow auto-merge**. Without it every eligible update is approved and then fails at enabling auto-merge. The workflow does not change repository settings.
+Settings → General → Pull Requests → **Allow auto-merge** (`scripts/bootstrap.sh` phase 5 sets it). Without it every eligible update is approved and then fails at enabling auto-merge. The workflow does not change repository settings.
 
 ## 5. Repository values
 

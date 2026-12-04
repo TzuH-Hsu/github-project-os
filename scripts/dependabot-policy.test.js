@@ -198,8 +198,12 @@ test('securityMarker reads only Dependabot\'s own markers', () => {
 
 // --- the adopter file ------------------------------------------------------
 
-test('the shipped extra file is valid and empty', () => {
-  assert.deepEqual(P.readExtra(path.join(__dirname, '..')), NONE);
+// The repository's own values, whatever they are: a typo here must fail
+// `make check`, not the first Dependabot run. (The template ships it empty;
+// an adopter fills it in without touching this test.)
+test('the repository\'s extra file is valid', () => {
+  const extra = P.readExtra(path.join(__dirname, '..'));
+  for (const key of ['hold', 'holdLabels', 'issueLabels']) assert.ok(Array.isArray(extra[key]), key);
 });
 
 test('parseExtra defaults absent keys', () => {
