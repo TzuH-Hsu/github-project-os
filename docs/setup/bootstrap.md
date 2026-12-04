@@ -5,11 +5,10 @@ This page is the manual fallback (GitHub UI / raw `gh` steps) for every
 phase, plus the flag reference and troubleshooting.
 
 Run the script when you can — it's idempotent, so re-running it later syncs
-label drift back to what's declared in `.github/labels.yml`. The branch
-ruleset (`.github/rulesets/main-branch.json`) is create-once, not synced:
-re-running skips phase 8 if `main-branch-protection` already exists. To pick
-up ruleset changes, delete the existing ruleset on GitHub first (see phase 8
-below), then re-run.
+label drift back to what's declared in `.github/labels.yml`. The rulesets
+(`.github/rulesets/*.json`) are create-once, not synced: re-running skips any
+whose name already exists. To pick up ruleset changes, delete the existing
+ruleset on GitHub first (see phase 8 below), then re-run.
 
 ## Flags
 
@@ -171,7 +170,9 @@ one-time step; see `docs/setup/project-views.md`.
 
 Sets squash as the only merge strategy, pins the squash commit message to the
 PR title and body, and turns on `delete_branch_on_merge`, `allow_update_branch`,
-issues, and wiki off.
+`allow_auto_merge`, issues, and wiki off. Auto-merge is what the Dependabot
+policy enables on the updates it approves (`docs/setup/dependabot.md`); it
+still waits for the ruleset.
 
 The two squash-message settings are not cosmetic. GitHub's defaults are
 `COMMIT_OR_PR_TITLE` and `COMMIT_MESSAGES`, which mean the PR title is used
@@ -190,14 +191,22 @@ history it parses.
 Manual: **Settings → General → Pull Requests** — enable "Allow squash merging"
 and, under it, set the default commit message dropdown to **"Pull request title
 and description"**; disable "Allow merge commits" and "Allow rebase merging";
-enable "Always suggest updating pull request branches" and "Automatically
-delete head branches". Under **Features**: Issues on, Wikis off.
+enable "Always suggest updating pull request branches", "Allow auto-merge" and
+"Automatically delete head branches". Under **Features**: Issues on, Wikis off.
 
 ### 6. Security
 
 Reports repository visibility and the state of secret scanning, push
-protection, Dependabot alerts and Dependabot security updates, then offers to
-enable whatever is off — subject to one rule.
+protection, Dependabot alerts and Dependabot security updates — and, on a
+public repository, the approval policy for fork pull request workflows — then
+offers to enable whatever is off — subject to one rule.
+
+The fork policy is set to require approval for **all** outside contributors.
+GitHub's default asks only first-time contributors, so anyone with one merged
+pull request can run workflow code on the next one without review — on a
+self-hosted runner, code on your machine. Manual: **Settings → Actions →
+General → Approval for running fork pull request workflows from
+contributors → Require approval for all external contributors**.
 
 **The only settings bootstrap enables here are the ones that are free.**
 Anything with a billing consequence is reported and handed back to you as a
@@ -253,17 +262,26 @@ release-please's workflow run fails with:
 GitHub Actions is not permitted to create or approve pull requests.
 ```
 
-### 8. Ruleset
+### 8. Rulesets
 
-Imports `.github/rulesets/main-branch.json` as a repository ruleset named
-`main-branch-protection`, if a ruleset with that name doesn't already exist.
+Imports every `.github/rulesets/*.json` as a repository ruleset under the name
+it declares, unless a ruleset with that name already exists:
+
+- `main-branch.json` → `main-branch-protection`: PR and a green `ci` required
+  on the default branch.
+- `release-tags.json` → `release-tag-protection`: `v*` tags can never be
+  moved, force-updated or deleted, so a published release always points at the
+  commit it was built from. Creating a tag is not restricted: release-please
+  creates tags with `GITHUB_TOKEN`, and on a personal account GitHub does not
+  accept GitHub Actions as a ruleset bypass actor, so restricting creation
+  would stop every release.
 
 **Admin bypass note:** The ruleset is configured with `bypass_mode: always`, which allows repository administrators to push directly to `main` without enforcement — they see a bypass notice instead of a block. This protects against non-admin pushes and accidental force-push/deletion. Solo maintainers who want the rules to bind their own pushes too should remove the admin bypass actor in **GitHub Settings → Rules → Rulesets → main-branch-protection → Bypass actors**.
 
 Manual: **Settings → Rules → Rulesets → New ruleset → Import a ruleset**,
 select `.github/rulesets/main-branch.json`. Review the imported rules (branch
 deletion/force-push blocked, PR required, `ci` status check required) and
-click **Create**.
+click **Create**. Repeat with `.github/rulesets/release-tags.json`.
 
 ### 9. Licence
 
@@ -399,8 +417,9 @@ a queryable coarse Type, uncomment the `type:bug` / `type:feature` block in
 `.github/labels.yml` and re-run — those labels are applied by hand, never by the
 labeler workflow.
 
-**Ruleset name conflict** — if a ruleset named `main-branch-protection`
-already exists, the script skips phase 8 rather than overwriting it (syncing
+**Ruleset name conflict** — if a ruleset with a file's name (for example
+`main-branch-protection`) already exists, the script skips that file rather
+than overwriting it (syncing
 a ruleset means delete-then-rerun, since there's no partial-update path for
 rule lists via `gh api`). To pick up changes from
 `.github/rulesets/main-branch.json`: delete the existing ruleset in

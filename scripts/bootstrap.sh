@@ -7,10 +7,9 @@
 # and (once) converts the repo from template docs to your project docs.
 #
 # Idempotent: re-running syncs label state to what's declared in
-# .github/labels.yml. The branch ruleset is create-once, not synced: if
-# main-branch-protection already exists, phase 8 is skipped rather than
-# updated — delete the ruleset on GitHub and re-run to pick up changes to
-# .github/rulesets/main-branch.json.
+# .github/labels.yml. Rulesets are create-once, not synced: a ruleset whose
+# name already exists is skipped rather than updated — delete it on GitHub and
+# re-run to pick up changes to its .github/rulesets/*.json file.
 #
 # Usage: scripts/bootstrap.sh [--dry-run] [--yes] [--prune] [--license MODE]
 #                              [--skip-project] [--keep-template-docs] [--help]
@@ -114,7 +113,7 @@ Phases:
   5. Repo settings       merge strategy, delete-branch-on-merge, wiki off
   6. Security            secret scanning + push protection (public repos), Dependabot alerts
   7. Actions permission  enable Actions to create/approve PRs (release-please)
-  8. Ruleset             import .github/rulesets/main-branch.json
+  8. Rulesets            import .github/rulesets/*.json (main branch, release tags)
   9. Licence             choose YOUR licence; write NOTICE attribution
  10. De-template         convert repo from template docs to your project (see --keep-template-docs)
 
@@ -801,9 +800,14 @@ phase_repo_settings() {
   # strict_required_status_checks_policy=false, so the "Update branch" button is
   # not offered at all without this. Its merge commits are squashed away.
   #
+  # allow_auto_merge=true: the Dependabot policy (docs/setup/dependabot.md)
+  # enables auto-merge on the updates it approves; GitHub refuses that when the
+  # repository does not allow it. Auto-merge still waits for the ruleset.
+  #
   # wiki off = docs live in-repo.
   run_or_dry gh api -X PATCH "repos/${REPO}" \
     -F allow_squash_merge=true \
+    -F allow_auto_merge=true \
     -F allow_merge_commit=false \
     -F allow_rebase_merge=false \
     -f squash_merge_commit_title=PR_TITLE \
@@ -816,7 +820,7 @@ phase_repo_settings() {
 
   ok "merge strategy: squash only (merge commits and rebase disabled)"
   ok "squash commit message: PR title + PR body"
-  ok "delete_branch_on_merge=true, allow_update_branch=true, has_issues=true, has_wiki=false"
+  ok "delete_branch_on_merge=true, allow_update_branch=true, allow_auto_merge=true, has_issues=true, has_wiki=false"
 
   record_phase "5. Repo settings" "ok"
 }
@@ -919,6 +923,35 @@ EOF
     result="warn"
   fi
 
+  # Public repositories: a pull request from a fork runs workflows only after a
+  # maintainer approves it, for EVERY outside contributor, not only first-time
+  # ones. GitHub's default (first-time contributors) lets anyone with one
+  # merged typo fix run code on the next pull request — on a self-hosted
+  # runner (docs/setup/runners.md) that is code execution on your machine.
+  # Free, and does not change who can open pull requests.
+  if [ "$visibility" = "public" ]; then
+    local fork_policy
+    if ! fork_policy="$(gh api "repos/${REPO}/actions/permissions/fork-pr-contributor-approval" --jq '.approval_policy' 2>/dev/null)"; then
+      fork_policy="unknown"
+    fi
+    if [ "$fork_policy" = "all_external_contributors" ]; then
+      ok "fork pull requests: approval required for all outside contributors"
+    elif confirm "Require approval before workflows run for every outside contributor's pull request (now: ${fork_policy})?" "y"; then
+      if run_or_dry gh api -X PUT "repos/${REPO}/actions/permissions/fork-pr-contributor-approval" \
+        -f approval_policy=all_external_contributors; then
+        ok "fork pull requests: approval required for all outside contributors"
+      else
+        warn "could not set the fork pull request approval policy — needs admin on ${REPO}"
+        manual "Settings → Actions → General → Approval for running fork pull request workflows → Require approval for all external contributors"
+        result="warn"
+      fi
+    else
+      skip "fork pull request approval policy (now: ${fork_policy})"
+      manual "Settings → Actions → General → Approval for running fork pull request workflows → Require approval for all external contributors"
+      result="warn"
+    fi
+  fi
+
   # GET returns 204 when enabled and 404 when not, so the exit code IS the
   # answer -- but a 403 (a token without admin) also exits non-zero, so the
   # wording covers "or not visible" rather than asserting the wrong one.
@@ -1006,11 +1039,17 @@ EOF
 # --- Phase 8 — Ruleset ---
 
 phase_ruleset() {
-  doing "Phase 8: branch ruleset"
+  doing "Phase 8: rulesets"
 
-  local ruleset_file=".github/rulesets/main-branch.json"
-  if [ ! -f "$ruleset_file" ]; then
-    warn "no ${ruleset_file} found — skipping ruleset import"
+  # Every .github/rulesets/*.json is imported under the "name" it declares:
+  # main-branch.json (PR + green ci on the default branch) and release-tags.json
+  # (v* tags are never moved or deleted).
+  local files=() f
+  for f in .github/rulesets/*.json; do
+    [ -f "$f" ] && files+=("$f")
+  done
+  if [ "${#files[@]}" -eq 0 ]; then
+    warn "no .github/rulesets/*.json found — skipping ruleset import"
     record_phase "8. Ruleset" "skip"
     return
   fi
@@ -1022,16 +1061,29 @@ phase_ruleset() {
     existing=""
   fi
 
-  if printf '%s\n' "$existing" | grep -qxF "main-branch-protection"; then
-    ok "ruleset 'main-branch-protection' already exists — rulesets are create-once, this run will NOT sync changes; delete it on GitHub (Settings → Rules → Rulesets) and re-run to update"
+  local name created=0
+  for f in "${files[@]}"; do
+    # The first "name" key is the ruleset's own (no jq dependency).
+    name="$(grep -m1 -oE '"name"[[:space:]]*:[[:space:]]*"[^"]+"' "$f" | sed -E 's/.*:[[:space:]]*"//; s/"$//')"
+    if [ -z "$name" ]; then
+      fail "${f} has no \"name\""
+      record_phase "8. Ruleset" "fail"
+      return 1
+    fi
+    if printf '%s\n' "$existing" | grep -qxF "$name"; then
+      ok "ruleset '${name}' already exists — rulesets are create-once, this run will NOT sync changes; delete it on GitHub (Settings → Rules → Rulesets) and re-run to update"
+      continue
+    fi
+    run_or_dry gh api -X POST "repos/${REPO}/rulesets" --input "$f" \
+      || { fail "gh api ruleset POST failed for ${f}"; record_phase "8. Ruleset" "fail"; return 1; }
+    ok "ruleset '${name}' created from ${f}"
+    created=$((created + 1))
+  done
+  if [ "$created" -eq 0 ]; then
     record_phase "8. Ruleset" "skip"
-    return
+  else
+    record_phase "8. Ruleset" "ok"
   fi
-
-  run_or_dry gh api -X POST "repos/${REPO}/rulesets" --input "$ruleset_file" \
-    || { fail "gh api ruleset POST failed"; record_phase "8. Ruleset" "fail"; return 1; }
-  ok "ruleset 'main-branch-protection' created"
-  record_phase "8. Ruleset" "ok"
 }
 
 # --- Phase 9 — Licence ---
