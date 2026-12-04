@@ -1,0 +1,101 @@
+name: Vulnerability scan
+
+# Daily grype scan of what this repository ships (issue #124). Dependabot
+# alerts cover manifests, not the OS packages and binaries inside an image.
+#
+# Opt-in: the Makefile's VULN_SCAN_TARGETS lists the SBOMs or images to scan.
+# Empty (the default) and this workflow installs nothing and reports nothing.
+# `make scan-vulns` fails on High or Critical findings; the `report` job then
+# opens or updates one issue with grype's table (scripts/tracking-issue.js,
+# ADR-0008), and closes it on a clean run. Only that job can write issues.
+
+on:
+  schedule:
+    - cron: "17 4 * * *" # daily 04:17 UTC, off the hour
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scan:
+    # Runner selection: the RUNNER_LABELS repo variable, a JSON ARRAY of labels.
+    # Unset = ubuntu-latest. A malformed value stops this job reporting any
+    # check at all -- see docs/setup/runners.md and ci.yml's header.
+    runs-on: ${{ fromJSON(vars.RUNNER_LABELS || '["ubuntu-latest"]') }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      # Images in this repository's own GHCR packages, which may be private.
+      packages: read
+    outputs:
+      enabled: ${{ steps.optin.outputs.enabled }}
+      report: ${{ steps.report.outputs.report }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Is anything listed
+        id: optin
+        run: echo "enabled=$(make -s scan-vulns-enabled)" >> "$GITHUB_OUTPUT"
+
+      # Pinned and checksum-verified like the other kit tools
+      # (scripts/install-ci-tools.sh; watched by `make check-tool-versions`).
+      - name: Install grype
+        if: steps.optin.outputs.enabled == 'true'
+        run: make ci-tools TOOLS="grype"
+
+      - name: Scan
+        if: steps.optin.outputs.enabled == 'true'
+        env:
+          GRYPE_REGISTRY_AUTH_AUTHORITY: ghcr.io
+          GRYPE_REGISTRY_AUTH_USERNAME: ${{ github.actor }}
+          GRYPE_REGISTRY_AUTH_PASSWORD: ${{ github.token }}
+        run: |
+          set -o pipefail
+          make scan-vulns 2>&1 | tee "$RUNNER_TEMP/scan.log"
+
+      # Same hand-off as maintenance.yml (scripts/keep-report.js): runs after
+      # a failed step too, capped to fit an environment variable.
+      - name: Keep the report
+        id: report
+        if: always() && steps.optin.outputs.enabled == 'true'
+        run: make keep-report NAME=report LOG="$RUNNER_TEMP/scan.log"
+
+  report:
+    needs: scan
+    # Not opted in: nothing to report (an issue left from an earlier opt-in
+    # is closed by hand). Other branches (workflow_dispatch): nothing either.
+    if: >-
+      always() && needs.scan.outputs.enabled != 'false'
+      && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ${{ fromJSON(vars.RUNNER_LABELS || '["ubuntu-latest"]') }}
+    timeout-minutes: 5
+    permissions:
+      contents: read # checkout of the handler
+      issues: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      # Inputs go through env, never into the script text: the report quotes
+      # package names and advisories from the internet.
+      - name: Open, update or close the tracking issue
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          TRACKING_TITLE: Shipped images have known High or Critical vulnerabilities
+          TRACKING_OUTCOME: ${{ needs.scan.result }}
+          TRACKING_REPORT: ${{ needs.scan.outputs.report }}
+        with:
+          script: |
+            const { run } = require(`${process.env.GITHUB_WORKSPACE}/scripts/tracking-issue.js`);
+            await run({ github, context, core });

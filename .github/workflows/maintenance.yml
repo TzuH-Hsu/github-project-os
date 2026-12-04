@@ -32,7 +32,7 @@ jobs:
     # check at all -- see docs/setup/runners.md and ci.yml's header.
     runs-on: ${{ fromJSON(vars.RUNNER_LABELS || '["ubuntu-latest"]') }}
     # 30, not 10: `make check-tool-versions` looks each pin up in turn with a
-    # 90 s fetch limit — the five kit tools plus any adopter rows in
+    # 90 s fetch limit — the six kit tools plus any adopter rows in
     # scripts/tool-pins.extra — so a slow registry day must still end in the
     # script's own ERROR report, not in the job being cancelled first. A normal
     # run takes about a minute; this weekly job costs nothing extra to allow.
@@ -59,10 +59,10 @@ jobs:
       # `make maintenance` locally reproduces exactly what this job does
       # (AGENTS.md: the Makefile is the only executable contract).
       #
-      # The five tool pins live in scripts/install-ci-tools.sh and are invisible
+      # The six tool pins live in scripts/install-ci-tools.sh and are invisible
       # to Dependabot — no manifest exists for it to read — so this is the only
       # thing watching them. Free on a public repo: hosted runners cost nothing,
-      # and it is three GitHub API calls plus two registry fetches per week.
+      # and it is four GitHub API calls plus two registry fetches per week.
       - name: Run maintenance checks
         env:
           # Lets check-tool-versions.sh authenticate its GitHub lookups (1,000 req/hr per repo) rather
