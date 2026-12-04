@@ -73,22 +73,13 @@ jobs:
           set -o pipefail
           make maintenance 2>&1 | tee "$RUNNER_TEMP/maintenance.log"
 
-      # Hands the output to the report job. Runs even when a step above
-      # failed; a missing log (the job stopped before the checks) is an empty
-      # report. Capped well under the 1 MB job-output limit; the issue body is
-      # cut again to fit. The heredoc delimiter is random, so no line of the
-      # output can end the value early.
+      # Hands the output to the report job, also when a step above failed
+      # (scripts/keep-report.js: capped to fit an environment variable; a
+      # missing log is an empty report).
       - name: Keep the report
         id: report
         if: always()
-        run: |
-          delimiter="report_$(openssl rand -hex 16)"
-          {
-            echo "report<<$delimiter"
-            head -c 200000 "$RUNNER_TEMP/maintenance.log" 2>/dev/null || true
-            echo
-            echo "$delimiter"
-          } >> "$GITHUB_OUTPUT"
+        run: make keep-report NAME=report LOG="$RUNNER_TEMP/maintenance.log"
 
   report:
     needs: link-check

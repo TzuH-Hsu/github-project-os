@@ -10,7 +10,7 @@
 # Customize tool invocations HERE, not in .github/workflows/*.
 
 SHELL := /usr/bin/env bash
-.PHONY: help lint-docs lint-docs-external lint-actions lint-secrets check lint test verify ci-pr ci-tools check-tool-versions maintenance
+.PHONY: help lint-docs lint-docs-external lint-actions lint-secrets check lint test verify ci-pr ci-tools check-tool-versions maintenance keep-report
 
 .DEFAULT_GOAL := help
 
@@ -63,6 +63,10 @@ ci-pr: verify ## Alias of verify; what ci.yml runs
 ci-tools: ## Install pinned CI tools (CI only) - TOOLS="actionlint gitleaks lychee"
 	@test -n "$(TOOLS)" || { echo 'usage: make ci-tools TOOLS="actionlint gitleaks lychee"'; exit 1; }
 	scripts/install-ci-tools.sh $(TOOLS)
+
+keep-report: ## (CI) Pass LOG=<file> to the next job as step output NAME=<name>, capped to fit an env var
+	@test -n "$(NAME)" && test -n "$(LOG)" || { echo 'usage: make keep-report NAME=report LOG=<file>'; exit 1; }
+	node scripts/keep-report.js "$(NAME)" "$(LOG)"
 
 check-tool-versions: ## Compare CI tool pins against upstream (weekly maintenance; makes network calls)
 	scripts/check-tool-versions.sh
