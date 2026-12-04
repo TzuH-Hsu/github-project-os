@@ -37,7 +37,7 @@ test('only Dependabot pull requests with auto-merge on longer than N days are st
 test('exactly N days is not yet stuck; any time past it is', () => {
   assert.equal(S.stuck([pr({ autoMergeRequest: { enabledAt: daysAgo(3) } })], NOW, 3).length, 0);
   const late = S.stuck([pr({ autoMergeRequest: { enabledAt: daysAgo(3.5) } })], NOW, 3);
-  assert.deepEqual(late.map((p) => p.waitingDays), [3]);
+  assert.deepEqual(late.map((p) => p.waitingDays), [3.5]);
 });
 
 test('the report names each pull request, how long it waited and why', () => {

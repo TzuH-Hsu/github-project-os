@@ -61,7 +61,7 @@ function stuck(pullRequests, now, days) {
     // Compare the exact time waited; round only for the report.
     .filter((pr) => pr.waitedMs > days * DAY_MS)
     .sort((a, b) => b.waitedMs - a.waitedMs)
-    .map((pr) => ({ ...pr, waitingDays: Math.floor(pr.waitedMs / DAY_MS) }));
+    .map((pr) => ({ ...pr, waitingDays: Math.floor((pr.waitedMs / DAY_MS) * 10) / 10 }));
 }
 
 // mergeStateStatus says why GitHub is not merging; the hint saves a click.
