@@ -114,10 +114,12 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           UPDATED_DEPENDENCIES: ${{ steps.meta.outputs.updated-dependencies-json }}
+          APP_SLUG: ${{ steps.token.outputs.app-slug }}
         with:
           github-token: ${{ steps.token.outputs.token }}
           script: |
             const { run } = require(`${process.env.GITHUB_WORKSPACE}/scripts/dependabot-policy.js`);
             let updates;
             try { updates = JSON.parse(process.env.UPDATED_DEPENDENCIES || ''); } catch { updates = null; }
-            await run({ github, context, core, updates });
+            const appLogin = process.env.APP_SLUG ? `${process.env.APP_SLUG}[bot]` : undefined;
+            await run({ github, context, core, updates, appLogin });

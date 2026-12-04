@@ -325,6 +325,27 @@ test('reset: leaves auto-merge a human enabled', async () => {
   assert.deepEqual(names(github), ['getPull', 'listReviews', 'dismissReview']);
 });
 
+test('reset: a policy review someone already dismissed still identifies the auto-merge to turn off', async () => {
+  const github = stubGitHub({ reviews: [{ ...mineApproval, state: 'DISMISSED' }], live: { auto_merge: { enabled_by: BOT } } });
+  const { context, core } = setup();
+  await P.reset({ github, context, core });
+  assert.deepEqual(names(github), ['getPull', 'listReviews', 'disableAutoMerge']);
+});
+
+test('reset: the App login, when known, identifies its auto-merge without any review', async () => {
+  const github = stubGitHub({ live: { auto_merge: { enabled_by: BOT } } });
+  const { context, core } = setup();
+  await P.reset({ github, context, core, appLogin: BOT.login });
+  assert.deepEqual(names(github), ['getPull', 'listReviews', 'disableAutoMerge']);
+});
+
+test('run: a head that moved on since the event is left to the newer run', async () => {
+  const github = stubGitHub({ live: { head: { sha: 'newer', ref: 'dependabot/pip/requests-2.33.0' } } });
+  const { root, context, core } = setup();
+  assert.deepEqual(await P.run({ github, context, core, updates: [dep()], repoRoot: root }), { action: 'stale' });
+  assert.deepEqual(names(github), RESET);
+});
+
 test('reset: nothing of ours, nothing touched', async () => {
   const github = stubGitHub({ live: { auto_merge: { enabled_by: BOT } } });
   const { context, core } = setup();

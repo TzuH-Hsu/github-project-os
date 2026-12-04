@@ -219,36 +219,51 @@ async function enableAutoMerge(github, pr) {
 // workflow calls this with GITHUB_TOKEN before minting the App token; run()
 // calls it again. Auto-merge a human enabled is left alone. Returns the live
 // pull request, read from the API rather than the event payload.
-async function reset({ github, context, core }) {
+async function reset({ github, context, core, appLogin }) {
   const repo = context.repo;
   const number = context.payload.pull_request.number;
   const pr = (await github.rest.pulls.get({ ...repo, pull_number: number })).data;
   const reviews = await github.paginate(github.rest.pulls.listReviews, { ...repo, pull_number: number, per_page: 100 });
-  const mine = reviews.filter((r) => r.state === 'APPROVED' && r.user && r.user.type === 'Bot' && String(r.body || '').startsWith(APPROVAL_PREFIX));
-  for (const r of mine) {
+  // The policy's accounts: the App's login when the caller knows it, plus the
+  // author of any policy review in ANY state — a review someone already
+  // dismissed still identifies who enabled the auto-merge.
+  const isPolicyReview = (r) => r.user && r.user.type === 'Bot' && String(r.body || '').startsWith(APPROVAL_PREFIX);
+  const logins = new Set(reviews.filter(isPolicyReview).map((r) => r.user.login));
+  if (appLogin) logins.add(appLogin);
+  const approved = reviews.filter((r) => r.state === 'APPROVED' && logins.has(r.user && r.user.login));
+  for (const r of approved) {
     await github.rest.pulls.dismissReview({ ...repo, pull_number: number, review_id: r.id, message: 'Withdrawn: the Dependabot policy re-evaluates every push.', event: 'DISMISS' });
   }
   const by = pr.auto_merge && pr.auto_merge.enabled_by && pr.auto_merge.enabled_by.login;
-  if (by && mine.some((r) => r.user.login === by)) {
+  const disabled = Boolean(by && logins.has(by));
+  if (disabled) {
     await github.graphql(
       `mutation($id: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $id }) { clientMutationId } }`,
       { id: pr.node_id },
     );
     pr.auto_merge = null;
   }
-  if (mine.length > 0) core.info(`Withdrew ${mine.length} earlier policy approval(s)${by && pr.auto_merge === null ? ' and auto-merge' : ''}.`);
+  if (approved.length > 0 || disabled) core.info(`Withdrew ${approved.length} earlier policy approval(s)${disabled ? ' and auto-merge' : ''}.`);
   return pr;
 }
 
 const isDependabotPr = (pr) => Boolean(pr && pr.user && pr.user.login === 'dependabot[bot]');
 
-async function run({ github, context, core, updates, repoRoot = process.env.GITHUB_WORKSPACE }) {
+async function run({ github, context, core, updates, appLogin, repoRoot = process.env.GITHUB_WORKSPACE }) {
   if (!isDependabotPr(context.payload.pull_request)) {
     core.notice('Not a Dependabot pull request; nothing to do.');
     return { action: 'skip' };
   }
   const repo = context.repo;
-  const pr = await reset({ github, context, core });
+  const pr = await reset({ github, context, core, appLogin });
+  // The metadata describes the event's head. If Dependabot pushed again since,
+  // a newer run evaluates that head; approving here would pin an approval to a
+  // commit this run never looked at.
+  const eventHead = context.payload.pull_request.head && context.payload.pull_request.head.sha;
+  if (!eventHead || pr.head.sha !== eventHead) {
+    core.notice(`The pull request moved on (${eventHead} -> ${pr.head.sha}); the run for the new head decides.`);
+    return { action: 'stale' };
+  }
   const extra = readExtra(repoRoot);
   const decision = decide(updates, extra, { securityMarker: securityMarker(pr) });
   const runUrl = `${context.serverUrl}/${repo.owner}/${repo.repo}/actions/runs/${context.runId}`;
