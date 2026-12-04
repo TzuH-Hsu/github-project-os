@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 # Detect drift between the CI tool version pins and their upstream releases.
 #
-# Why this exists: none of these five tools live in a manifest Dependabot can
+# Why this exists: none of these six tools live in a manifest Dependabot can
 # read, so nothing was watching them. The pins would sit still while upstream
 # shipped fixes, silently — exactly the rot this repo's governance is meant to
 # design out. See issue #14.
@@ -13,7 +13,7 @@
 # Wired into the weekly maintenance workflow, NOT into lint/verify/ci-pr: it
 # makes external network calls, and every PR should stay offline and hermetic.
 # On a public repo the weekly run is free — hosted runners cost nothing and this
-# is three GitHub API calls plus two registry fetches.
+# is four GitHub API calls plus two registry fetches.
 #
 # Exit status: 0 = every pin current (or deliberately held). Non-zero = drift
 # found, or a lookup failed. A failed lookup is deliberately an ERROR, never a
@@ -109,12 +109,13 @@ latest_github_tag() {
 }
 
 # Prints the upstream version with any tag prefix stripped so it compares
-# directly against the pin. lychee tags as `lychee-vX.Y.Z`, the other two as
+# directly against the pin. lychee tags as `lychee-vX.Y.Z`, the others as
 # `vX.Y.Z` — checked against the live API, not assumed.
 latest_upstream() {
   case "$1" in
     actionlint) latest_github_tag "rhysd/actionlint" | sed 's/^v//' ;;
     gitleaks) latest_github_tag "gitleaks/gitleaks" | sed 's/^v//' ;;
+    grype) latest_github_tag "anchore/grype" | sed 's/^v//' ;;
     lychee) latest_github_tag "lycheeverse/lychee" | sed 's/^lychee-v//;s/^v//' ;;
     markdownlint-cli2)
       fetch_json_field "https://registry.npmjs.org/markdownlint-cli2/latest" \
@@ -162,6 +163,7 @@ fi
 # script exists to close.
 TOOLS="actionlint	ACTIONLINT_VERSION
 gitleaks	GITLEAKS_VERSION
+grype	GRYPE_VERSION
 lychee	LYCHEE_VERSION
 markdownlint-cli2	MARKDOWNLINT_CLI2_VERSION
 yamllint	YAMLLINT_VERSION"

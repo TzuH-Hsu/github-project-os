@@ -10,7 +10,7 @@
 # Customize tool invocations HERE, not in .github/workflows/*.
 
 SHELL := /usr/bin/env bash
-.PHONY: help lint-docs lint-docs-external lint-actions lint-secrets check lint test verify ci-pr ci-tools check-tool-versions maintenance keep-report
+.PHONY: help lint-docs lint-docs-external lint-actions lint-secrets check lint test verify ci-pr ci-tools check-tool-versions maintenance keep-report scan-vulns scan-vulns-enabled
 
 .DEFAULT_GOAL := help
 
@@ -67,6 +67,31 @@ ci-tools: ## Install pinned CI tools (CI only) - TOOLS="actionlint gitleaks lych
 keep-report: ## (CI) Pass LOG=<file> to the next job as step output NAME=<name>, capped to fit an env var
 	@test -n "$(NAME)" && test -n "$(LOG)" || { echo 'usage: make keep-report NAME=report LOG=<file>'; exit 1; }
 	node scripts/keep-report.js "$(NAME)" "$(LOG)"
+
+# --- Vulnerability scan (issue #124) -----------------------------------------
+# Opt-in. Dependabot alerts cover manifests, not the OS packages and binaries
+# inside a shipped image. List what the daily vuln-scan workflow scans, as
+# grype inputs, for example:
+#
+#   VULN_SCAN_TARGETS := sbom:dist/backend.spdx.json registry:ghcr.io/<owner>/<repo>/web:latest
+#
+# Empty (the default): the workflow installs nothing and reports nothing. The
+# workflow can read this repository's own GHCR packages (packages: read). A
+# .grype.yaml at the repository root is read by grype: ignore rules (each
+# with a reason) or `only-fixed: true` go there, not here.
+VULN_SCAN_TARGETS ?=
+VULN_SCAN_FAIL_ON := high
+
+scan-vulns-enabled: ## Print true when VULN_SCAN_TARGETS lists something (the vuln-scan workflow asks first)
+	@if [ -n "$(strip $(VULN_SCAN_TARGETS))" ]; then echo true; else echo false; fi
+
+scan-vulns: ## grype-scan VULN_SCAN_TARGETS; fails on High or Critical (daily vuln-scan workflow; network; not in verify)
+	@if [ -z "$(strip $(VULN_SCAN_TARGETS))" ]; then echo "skip: VULN_SCAN_TARGETS is empty (opt-in, see Makefile)"; exit 0; fi; \
+	command -v grype >/dev/null 2>&1 || { echo "install: brew install grype"; exit 1; }; \
+	rc=0; for target in $(VULN_SCAN_TARGETS); do \
+		echo "== $$target"; \
+		grype "$$target" --fail-on $(VULN_SCAN_FAIL_ON) --output table || rc=1; \
+	done; exit $$rc
 
 check-tool-versions: ## Compare CI tool pins against upstream (weekly maintenance; makes network calls)
 	scripts/check-tool-versions.sh

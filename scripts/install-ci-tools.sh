@@ -11,10 +11,10 @@
 # Usage: scripts/install-ci-tools.sh <tool> [<tool>...]
 #        make ci-tools TOOLS="actionlint gitleaks lychee"
 #
-# Known tools: actionlint, gitleaks, lychee (GitHub release tarballs, sha256
-# verified), markdownlint-cli2 (npm), yamllint (PyPI).
+# Known tools: actionlint, gitleaks, grype, lychee (GitHub release tarballs,
+# sha256 verified), markdownlint-cli2 (npm), yamllint (PyPI).
 #
-# All five version pins live here so `make check-tool-versions` has one place to
+# All six version pins live here so `make check-tool-versions` has one place to
 # read and compare against upstream — Dependabot cannot see any of them.
 #
 # CI-oriented installer. Local development is unchanged: the `make lint-*`
@@ -34,7 +34,7 @@
 set -euo pipefail
 
 INSTALL_DIR="${INSTALL_DIR:-/usr/local/bin}"
-KNOWN_TOOLS="actionlint, gitleaks, lychee, markdownlint-cli2, yamllint"
+KNOWN_TOOLS="actionlint, gitleaks, grype, lychee, markdownlint-cli2, yamllint"
 
 # --- version pins -----------------------------------------------------------
 # SINGLE SOURCE OF TRUTH for every CI tool version. Dependabot cannot see these
@@ -46,12 +46,13 @@ KNOWN_TOOLS="actionlint, gitleaks, lychee, markdownlint-cli2, yamllint"
 # expressions — or the drift check silently stops covering the changed pin.
 ACTIONLINT_VERSION="1.7.12"
 GITLEAKS_VERSION="8.30.1"
+GRYPE_VERSION="0.122.1"
 LYCHEE_VERSION="0.24.2"
 MARKDOWNLINT_CLI2_VERSION="0.23.3"
 YAMLLINT_VERSION="1.38.0"
 
 # --- preflight --------------------------------------------------------------
-# The three tarball tools ship linux x86_64 assets only, which is correct for the
+# The four tarball tools ship linux x86_64 assets only, which is correct for the
 # default ubuntu-latest runner. This is what bounds the RUNNER_LABELS repository
 # variable (docs/setup/runners.md) to a linux x86_64 runner: point it at macOS or
 # arm64 and the failure surfaces here, as a uname message, not as a config error.
@@ -179,6 +180,13 @@ install_tool() {
         "gitleaks_${GITLEAKS_VERSION}_checksums.txt" \
         "gitleaks"
       ;;
+    grype)
+      require_supported_platform grype
+      install_tar_binary "anchore/grype" "v${GRYPE_VERSION}" \
+        "grype_${GRYPE_VERSION}_linux_amd64.tar.gz" \
+        "grype_${GRYPE_VERSION}_checksums.txt" \
+        "grype"
+      ;;
     lychee)
       require_supported_platform lychee
       install_tar_binary "lycheeverse/lychee" "lychee-v${LYCHEE_VERSION}" \
@@ -212,7 +220,7 @@ fi
 # in install_tool, since only the tarball tools are linux-x86_64-only.
 for tool in "$@"; do
   case "$tool" in
-    actionlint | gitleaks | lychee | markdownlint-cli2 | yamllint) ;;
+    actionlint | gitleaks | grype | lychee | markdownlint-cli2 | yamllint) ;;
     *)
       echo "error: unknown tool '$tool' (known: ${KNOWN_TOOLS})" >&2
       exit 1
@@ -225,7 +233,7 @@ done
 # empty directory behind and imply it had installed something there.
 for tool in "$@"; do
   case "$tool" in
-    actionlint | gitleaks | lychee)
+    actionlint | gitleaks | grype | lychee)
       mkdir -p "$INSTALL_DIR"
       break
       ;;
