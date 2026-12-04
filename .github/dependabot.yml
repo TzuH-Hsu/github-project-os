@@ -30,13 +30,13 @@ updates:
       default-days: 7
     commit-message:
       # Dependabot otherwise auto-detects `build(deps):`, which is outside the
-      # Conventional Commit types CONTRIBUTING.md declares
-      # (feat|fix|docs|chore|refactor|ci|test|perf). Squash merge puts the PR
-      # title on main, so the wrong prefix would land in permanent history and
-      # in release-please's parse input. `chore` is release-please's
-      # hidden-from-changelog bucket, which is what a dependency bump wants.
-      prefix: chore
-      include: scope
+      # Conventional Commit types AGENTS.md declares. Squash merge puts the PR
+      # title on main, so the prefix lands in permanent history and in
+      # release-please's parse input. `deps` is the type release-please lists
+      # under "Dependencies" (release-please-config.json, issue #126): the
+      # release pull request, the human checkpoint once updates auto-merge,
+      # shows what changed. No scope: `deps(deps):` would say it twice.
+      prefix: deps
     labels:
       # Reuse the declared taxonomy in .github/labels.yml instead of letting
       # Dependabot mint its own `dependencies`/`github_actions` labels —

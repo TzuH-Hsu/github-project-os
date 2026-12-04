@@ -25,6 +25,7 @@ code that closes it. Getting the format right keeps `git log`, the changelog, an
    | `feat` | New capability | Minor bump, "Features" section |
    | `fix` | Bug fix | Patch bump, "Bug Fixes" section |
    | `perf` | Performance improvement | Patch bump |
+   | `deps` | Dependency update (Dependabot's prefix; by hand too) | Patch bump, "Dependencies" section |
    | `refactor` | Restructure, no behavior change | No version bump |
    | `docs` | Documentation only | No version bump |
    | `chore` | Maintenance, tooling | No version bump |
