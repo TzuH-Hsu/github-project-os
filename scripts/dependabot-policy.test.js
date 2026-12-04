@@ -11,7 +11,7 @@ const os = require('node:os');
 const path = require('node:path');
 const P = require('./dependabot-policy.js');
 
-const NONE = { hold: [], holdLabels: [], issueLabels: [] };
+const NONE = { hold: [], holdLabels: [], issueLabels: [], stuckAfterDays: 3 };
 
 const dep = (over = {}) => ({
   dependencyName: 'requests',
@@ -210,6 +210,10 @@ test('parseExtra defaults absent keys', () => {
   assert.deepEqual(P.parseExtra('{}'), NONE);
 });
 
+test('parseExtra reads stuckAfterDays', () => {
+  assert.equal(P.parseExtra('{"stuckAfterDays": 7}').stuckAfterDays, 7);
+});
+
 test('parseExtra rejects anything it does not understand', () => {
   const bad = [
     '[]', 'null', '"x"', '{"neverAuto": []}',
@@ -219,6 +223,7 @@ test('parseExtra rejects anything it does not understand', () => {
     '{"hold": [{"dependecy": "x"}]}', '{"hold": [{"dependency": ""}]}', '{"hold": [{"directory": 1}]}',
     '{"hold": [{"updateTypes": "minor"}]}', '{"hold": [{"updateTypes": ["semver-minor"]}]}',
     '{"hold": false}', '{"hold": 0}', '{"hold": ""}', '{"hold": null}', '{"holdLabels": false}', '{"issueLabels": null}',
+    '{"stuckAfterDays": 0}', '{"stuckAfterDays": 1.5}', '{"stuckAfterDays": "3"}', '{"stuckAfterDays": null}',
   ];
   for (const text of bad) assert.throws(() => P.parseExtra(text), undefined, text);
   assert.throws(() => P.parseExtra('{not json'), SyntaxError);
