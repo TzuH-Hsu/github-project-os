@@ -84,8 +84,8 @@ verify_checksum() {
 ## Related
 
 - `` `.github/workflows/ci.yml` `` — reference implementation of pinned actions, top-level `permissions: read`, concurrency group, `timeout-minutes`, and `persist-credentials: false`; also carries the header warning explaining why its `on:` block must never gain a path filter (the `ci` job is the only required status check)
-- `Makefile` — where workflow logic lives (`lint`, `test`, `verify`, `ci-pr`, `ci-tools`), except the event handlers in `scripts/issue-labeler.js` and `scripts/pr-lint.js` (rule 1, ADR-0008)
-- `` `scripts/issue-labeler.js` ``, `` `scripts/pr-lint.js` `` / `` `scripts/check-node-tests.sh` `` — the event handlers and the `make check` step that tests them
+- `Makefile` — where workflow logic lives (`lint`, `test`, `verify`, `ci-pr`, `ci-tools`), except the event handlers in `scripts/issue-labeler.js`, `scripts/pr-lint.js` and `scripts/dependabot-policy.js` (rule 1, ADR-0008)
+- `` `scripts/issue-labeler.js` ``, `` `scripts/pr-lint.js` ``, `` `scripts/dependabot-policy.js` `` / `` `scripts/check-node-tests.sh` `` — the event handlers and the `make check` step that tests them
 - `` `scripts/install-ci-tools.sh` `` — checksum-verified tool installs and the single home for all five CI tool version pins, shared by `ci.yml` and `maintenance.yml`
 - `` `scripts/check-tool-versions.sh` `` — rule 10's watcher: diffs those pins against upstream weekly and fails on drift
 - `AGENTS.md` — "The Makefile is the only executable contract in this repository"

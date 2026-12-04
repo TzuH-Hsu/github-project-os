@@ -1,0 +1,255 @@
+// SPDX-License-Identifier: MIT
+'use strict';
+// dependabot-policy.js — the logic behind .github/workflows/dependabot.yml.
+//
+// The workflow is a thin caller (ADR-0008): it mints a GitHub App token,
+// reads the update metadata with dependabot/fetch-metadata, checks out the
+// DEFAULT branch and runs `require('<workspace>/scripts/dependabot-policy.js')
+// .run({github, context, core, updates})` inside actions/github-script.
+// Everything that decides anything is here, exercised by
+// scripts/dependabot-policy.test.js under plain node.
+//
+// The decision is fail-closed. An update is merged automatically only when
+// the policy can positively classify every dependency in it; a missing or
+// unknown field, or any case not explicitly allowed below, is a hold.
+//
+//   patch                                        -> auto
+//   minor, previous version 1.0 or later         -> auto
+//   minor below 1.0 of a non-dev dependency      -> hold
+//   major of a production dependency             -> issue (tracking issue, PR held)
+//   major of anything else                       -> hold
+//   security fix that needs a major              -> hold
+//   third-party GitHub Action (any update type)  -> hold
+//   maintainer changed                           -> hold
+//   matches an adopter hold rule                 -> hold
+//
+// `auto` approves the pull request as the App and enables squash auto-merge
+// pinned to the head commit; the ruleset still decides when it merges.
+// `hold` and `issue` never close the pull request: they comment with the
+// reason and add the adopter's hold labels. Pull-request content (title,
+// body, branch) is only ever read as data here.
+
+const fs = require('fs');
+const path = require('path');
+
+const PATCH = 'version-update:semver-patch';
+const MINOR = 'version-update:semver-minor';
+const MAJOR = 'version-update:semver-major';
+const UPDATE_TYPES = { [PATCH]: 'patch', [MINOR]: 'minor', [MAJOR]: 'major' };
+
+// fetch-metadata's dependency types. Anything else is unknown, so a hold.
+const DEPENDENCY_TYPES = ['direct:production', 'direct:development', 'indirect'];
+// Actions published by GitHub itself. Every other owner is third-party: an
+// action runs with the workflow's token, so a hijacked tag is a
+// supply-chain path into every job that uses it.
+const FIRST_PARTY_ACTION_OWNERS = ['actions', 'github', 'dependabot'];
+// A fallback signal for a security update, used only when the alert lookup
+// returned no advisory. These are Dependabot's own markers, not words that
+// release notes quoted in the PR body would contain by chance.
+const SECURITY_MARKERS = [/^dependabot\/[^/]+\/security\//, /This update includes a security fix/];
+
+const MARKER = '<!-- dependabot-policy -->';
+const EXTRA_FILE = path.join('scripts', 'dependabot-policy.extra.json');
+const RULE_KEYS = ['ecosystem', 'directory', 'dependency', 'updateTypes', 'reason'];
+
+const hold = (reason) => ({ action: 'hold', reason, majors: [] });
+
+// Leading major number of a version, `v1.2.3`, `1.30.6-alpine`, `20` -> 1, 1, 20.
+// Returns null when there is none (a digest, a branch name, empty).
+function majorOf(version) {
+  const m = String(version || '').match(/^v?(\d+)(?:[.\-+_]|$)/);
+  return m ? Number(m[1]) : null;
+}
+
+// `owner/repo` or `owner/repo/path` -> `owner`.
+const actionOwner = (name) => String(name).split('/')[0].toLowerCase();
+
+const isAction = (u) => u.packageEcosystem === 'github_actions';
+const isDev = (u) => u.dependencyType === 'direct:development' || isAction(u);
+
+// `name` matches `pattern` exactly, or by prefix when the pattern ends in `*`.
+function nameMatches(pattern, name) {
+  return pattern.endsWith('*') ? name.startsWith(pattern.slice(0, -1)) : name === pattern;
+}
+
+// An adopter hold rule matches when every key it sets matches.
+function ruleMatches(rule, u) {
+  if (rule.ecosystem !== undefined && rule.ecosystem !== u.packageEcosystem) return false;
+  if (rule.directory !== undefined && rule.directory !== u.directory) return false;
+  if (rule.dependency !== undefined && !nameMatches(rule.dependency, u.dependencyName)) return false;
+  if (rule.updateTypes !== undefined && !rule.updateTypes.includes(UPDATE_TYPES[u.updateType])) return false;
+  return true;
+}
+
+// Why one dependency must be held, or null when it may proceed.
+function holdReason(u, extra) {
+  for (const field of ['dependencyName', 'packageEcosystem', 'directory', 'updateType', 'dependencyType', 'prevVersion', 'newVersion']) {
+    if (typeof u[field] !== 'string' || u[field] === '') return `${u.dependencyName || 'a dependency'}: ${field} is missing`;
+  }
+  const name = u.dependencyName;
+  if (!UPDATE_TYPES[u.updateType]) return `${name}: unknown update type ${u.updateType}`;
+  if (!DEPENDENCY_TYPES.includes(u.dependencyType)) return `${name}: unknown dependency type ${u.dependencyType}`;
+  if (majorOf(u.prevVersion) === null) return `${name}: cannot read the previous version ${u.prevVersion}`;
+  if (u.maintainerChanges === true) return `${name}: the maintainers changed`;
+  if (u.maintainerChanges !== false) return `${name}: maintainer-change flag is missing`;
+  const rule = extra.hold.find((r) => ruleMatches(r, u));
+  if (rule) return `${name}: ${rule.reason || 'matches a hold rule in scripts/dependabot-policy.extra.json'}`;
+  if (isAction(u) && !FIRST_PARTY_ACTION_OWNERS.includes(actionOwner(name))) return `${name}: third-party action`;
+  if (u.updateType === MAJOR) {
+    if (u.ghsaId) return `${name}: the security fix (${u.ghsaId}) needs a major update`;
+    if (isDev(u)) return `${name}: major update of a ${isAction(u) ? 'GitHub Action' : 'development dependency'}`;
+    return null; // a production major: decide() turns it into a tracking issue
+  }
+  if (u.updateType === MINOR && !isDev(u) && majorOf(u.prevVersion) === 0) return `${name}: minor update below 1.0`;
+  return null;
+}
+
+// updates: fetch-metadata `updated-dependencies-json` (one entry per
+// dependency, also for grouped PRs). extra: validated adopter values.
+// hints: { securityMarker } from the pull request itself.
+function decide(updates, extra, hints = {}) {
+  if (!Array.isArray(updates) || updates.length === 0) return hold('no update metadata');
+  if (hints.securityMarker && !updates.some((u) => u && u.ghsaId)) {
+    return hold('Dependabot marks this as a security update, but the alert lookup returned no advisory');
+  }
+  for (const u of updates) {
+    if (!u || typeof u !== 'object') return hold('malformed update metadata');
+    const reason = holdReason(u, extra);
+    if (reason) return hold(reason);
+  }
+  const majors = updates.filter((u) => u.updateType === MAJOR);
+  if (majors.length > 0) {
+    return { action: 'issue', reason: `major update of a production dependency (${majors.map((u) => u.dependencyName).join(', ')})`, majors };
+  }
+  const kinds = [...new Set(updates.map((u) => UPDATE_TYPES[u.updateType]))].sort().join(' and ');
+  return { action: 'auto', reason: `${kinds} update${updates.length > 1 ? 's' : ''} within policy`, majors: [] };
+}
+
+const isStringList = (v) => Array.isArray(v) && v.every((s) => typeof s === 'string' && s !== '');
+
+// Validates the adopter file. Anything unexpected THROWS: a typo in a hold
+// rule must stop the job, not silently match nothing and let updates merge.
+function parseExtra(text) {
+  const data = JSON.parse(text);
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error(`${EXTRA_FILE}: expected an object`);
+  for (const key of Object.keys(data)) {
+    if (!['hold', 'holdLabels', 'issueLabels'].includes(key)) throw new Error(`${EXTRA_FILE}: unknown key ${key}`);
+  }
+  const extra = { hold: data.hold || [], holdLabels: data.holdLabels || [], issueLabels: data.issueLabels || [] };
+  if (!isStringList(extra.holdLabels)) throw new Error(`${EXTRA_FILE}: holdLabels must be a list of label names`);
+  if (!isStringList(extra.issueLabels)) throw new Error(`${EXTRA_FILE}: issueLabels must be a list of label names`);
+  if (!Array.isArray(extra.hold)) throw new Error(`${EXTRA_FILE}: hold must be a list of rules`);
+  extra.hold.forEach((rule, i) => {
+    const where = `${EXTRA_FILE}: hold[${i}]`;
+    if (!rule || typeof rule !== 'object' || Array.isArray(rule)) throw new Error(`${where} must be an object`);
+    const keys = Object.keys(rule);
+    const unknown = keys.find((k) => !RULE_KEYS.includes(k));
+    if (unknown) throw new Error(`${where}: unknown key ${unknown}`);
+    if (!keys.some((k) => k !== 'reason')) throw new Error(`${where} matches every update; set at least one of ecosystem, directory, dependency, updateTypes`);
+    for (const k of ['ecosystem', 'directory', 'dependency', 'reason']) {
+      if (rule[k] !== undefined && (typeof rule[k] !== 'string' || rule[k] === '')) throw new Error(`${where}: ${k} must be a non-empty string`);
+    }
+    if (rule.updateTypes !== undefined && (!isStringList(rule.updateTypes) || rule.updateTypes.some((t) => !['patch', 'minor', 'major'].includes(t)))) {
+      throw new Error(`${where}: updateTypes must list patch, minor or major`);
+    }
+  });
+  return extra;
+}
+
+function readExtra(repoRoot) {
+  return parseExtra(fs.readFileSync(path.join(repoRoot, EXTRA_FILE), 'utf8'));
+}
+
+function securityMarker(pr) {
+  const ref = (pr.head && pr.head.ref) || '';
+  return SECURITY_MARKERS.some((re) => re.test(ref) || re.test(pr.body || ''));
+}
+
+const trackingTitle = (u) => `Upgrade ${u.dependencyName} to ${majorOf(u.newVersion)}.x`;
+
+// Creates the PR's single policy comment, or edits it, so a pull request that
+// Dependabot rebases ten times still carries one comment.
+async function upsertComment(github, repo, number, body) {
+  const text = `${MARKER}\n${body}`;
+  const comments = await github.paginate(github.rest.issues.listComments, { ...repo, issue_number: number, per_page: 100 });
+  const mine = comments.find((c) => c.user && c.user.type === 'Bot' && String(c.body || '').startsWith(MARKER));
+  if (mine) await github.rest.issues.updateComment({ ...repo, comment_id: mine.id, body: text });
+  else await github.rest.issues.createComment({ ...repo, issue_number: number, body: text });
+}
+
+// Opens the tracking issue for one production major, or comments on the open
+// one with the same title. Returns its number.
+async function trackMajor(github, repo, pr, u, labels) {
+  const title = trackingTitle(u);
+  const open = await github.paginate(github.rest.issues.listForRepo, { ...repo, state: 'open', per_page: 100 });
+  const found = open.find((i) => !i.pull_request && i.title === title);
+  const line = `Dependabot opened #${pr.number}: \`${u.dependencyName}\` ${u.prevVersion} → ${u.newVersion} (${u.packageEcosystem}, \`${u.directory}\`).`;
+  if (found) {
+    await github.rest.issues.createComment({ ...repo, issue_number: found.number, body: line });
+    return found.number;
+  }
+  const body = [
+    line,
+    '',
+    'The Dependabot policy does not merge major updates of production dependencies automatically. Plan the upgrade here; the pull request stays open and its CI run shows whether the new major builds as is.',
+  ].join('\n');
+  const created = await github.rest.issues.create({ ...repo, title, body, labels });
+  return created.data.number;
+}
+
+async function setAutoMerge(github, pr, enable) {
+  if (enable) {
+    await github.graphql(
+      `mutation($id: ID!, $oid: GitObjectID!) {
+        enablePullRequestAutoMerge(input: { pullRequestId: $id, mergeMethod: SQUASH, expectedHeadOid: $oid }) { clientMutationId }
+      }`,
+      { id: pr.node_id, oid: pr.head.sha },
+    );
+  } else if (pr.auto_merge) {
+    await github.graphql(
+      `mutation($id: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $id }) { clientMutationId } }`,
+      { id: pr.node_id },
+    );
+  }
+}
+
+async function run({ github, context, core, updates, repoRoot = process.env.GITHUB_WORKSPACE }) {
+  const pr = context.payload.pull_request;
+  if (!pr || !pr.user || pr.user.login !== 'dependabot[bot]') {
+    core.notice('Not a Dependabot pull request; nothing to do.');
+    return { action: 'skip' };
+  }
+  const repo = context.repo;
+  const extra = readExtra(repoRoot);
+  const decision = decide(updates, extra, { securityMarker: securityMarker(pr) });
+  const runUrl = `${context.serverUrl}/${repo.owner}/${repo.repo}/actions/runs/${context.runId}`;
+  // The run page shows the exact policy and metadata used. Not context.sha:
+  // on pull_request that is the PR's merge commit, not the default branch
+  // the policy was loaded from.
+  const policy = `Policy: \`scripts/dependabot-policy.js\` on the default branch · [run](${runUrl})`;
+  core.info(`Decision: ${decision.action} — ${decision.reason}`);
+
+  if (decision.action === 'auto') {
+    await github.rest.pulls.createReview({ ...repo, pull_number: pr.number, commit_id: pr.head.sha, event: 'APPROVE', body: `Approved by the Dependabot policy: ${decision.reason}.\n\n${policy}` });
+    await setAutoMerge(github, pr, true);
+    for (const name of extra.holdLabels) {
+      if ((pr.labels || []).some((l) => l.name === name)) await github.rest.issues.removeLabel({ ...repo, issue_number: pr.number, name });
+    }
+    await upsertComment(github, repo, pr.number, `Auto-merge enabled: ${decision.reason}. The merge still waits for the required checks and reviews.\n\n${policy}`);
+    return decision;
+  }
+
+  // hold or issue: never merge, never close
+  await setAutoMerge(github, pr, false);
+  let text = `Held for a human: ${decision.reason}.`;
+  if (decision.action === 'issue') {
+    const numbers = [];
+    for (const u of decision.majors) numbers.push(await trackMajor(github, repo, pr, u, extra.issueLabels));
+    text += ` Tracking: ${numbers.map((n) => `#${n}`).join(', ')}.`;
+  }
+  if (extra.holdLabels.length > 0) await github.rest.issues.addLabels({ ...repo, issue_number: pr.number, labels: extra.holdLabels });
+  await upsertComment(github, repo, pr.number, `${text}\n\n${policy}`);
+  return decision;
+}
+
+module.exports = { run, decide, holdReason, parseExtra, readExtra, majorOf, ruleMatches, securityMarker, trackingTitle, MARKER, PATCH, MINOR, MAJOR, FIRST_PARTY_ACTION_OWNERS };

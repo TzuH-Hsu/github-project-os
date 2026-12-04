@@ -41,7 +41,7 @@ If this repository deliberately differs from the template it was created from, r
 | `skills/` | Reusable knowledge modules (one directory per skill, `SKILL.md` inside) |
 | `docs/adr/` | Architecture Decision Records |
 | `docs/setup/` | Bootstrap and GitHub configuration guides |
-| `scripts/` | Bootstrap, self-consistency checks, and the event-handler logic workflows call (`issue-labeler.js`, `pr-lint.js`; ADR-0008) |
+| `scripts/` | Bootstrap, self-consistency checks, and the event-handler logic workflows call (`issue-labeler.js`, `pr-lint.js`, `dependabot-policy.js`; ADR-0008) |
 | `Makefile` | Canonical target contract (validation ladder entry points) |
 
 ## Workflow
