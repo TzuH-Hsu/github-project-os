@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.7.0](https://github.com/TzuH-Hsu/github-project-os/compare/v0.6.0...v0.7.0) (2026-12-05)
+
+
+### Features
+
+* add a fail-closed Dependabot policy with App-approved auto-merge ([#119](https://github.com/TzuH-Hsu/github-project-os/issues/119)) ([52a6fdc](https://github.com/TzuH-Hsu/github-project-os/commit/52a6fdcc952ef26887f9b2e91969543c22886abc))
+* daily issue listing Dependabot pull requests stuck in auto-merge ([#131](https://github.com/TzuH-Hsu/github-project-os/issues/131)) ([9c874f2](https://github.com/TzuH-Hsu/github-project-os/commit/9c874f2bd517763fb468cca8fa2ae236a12be9ce))
+* keep one issue open while the weekly maintenance check finds drift ([#129](https://github.com/TzuH-Hsu/github-project-os/issues/129)) ([c517296](https://github.com/TzuH-Hsu/github-project-os/commit/c5172962e3f6b45bca0a89fc5796c8e613ea87e3))
+* list dependency updates in release notes under a deps type ([#132](https://github.com/TzuH-Hsu/github-project-os/issues/132)) ([dacbc7f](https://github.com/TzuH-Hsu/github-project-os/commit/dacbc7f8d2d66d9bcf4a9c8502f24d69e82109a1))
+* opt-in daily grype scan of shipped images with a tracking issue ([#130](https://github.com/TzuH-Hsu/github-project-os/issues/130)) ([7d87898](https://github.com/TzuH-Hsu/github-project-os/commit/7d87898e7bd3f2cc2633c626f87eb5dc04cde1f7))
+
+
+### Bug Fixes
+
+* never run the Dependabot policy for GitHub Actions updates ([#128](https://github.com/TzuH-Hsu/github-project-os/issues/128)) ([fb02d65](https://github.com/TzuH-Hsu/github-project-os/commit/fb02d6581f4e0c0c44d626ad084ad7f683205e2d))
+* turn off the Dependabot policy auto-merge with the App token ([#136](https://github.com/TzuH-Hsu/github-project-os/issues/136)) ([8dc09d2](https://github.com/TzuH-Hsu/github-project-os/commit/8dc09d269617fcd4b09ff83e83b2cd2f0d396eea))
+
+
+### Dependencies
+
+* bump actions/setup-node from 7.0.0 to 7.1.0 in the actions group across 1 directory ([#115](https://github.com/TzuH-Hsu/github-project-os/issues/115)) ([99edd5c](https://github.com/TzuH-Hsu/github-project-os/commit/99edd5c12f9136686b3cfdaadf2ca6eb6a553e8f))
+
 ## [0.6.0](https://github.com/TzuH-Hsu/github-project-os/compare/v0.5.8...v0.6.0) (2026-09-29)
 
 
